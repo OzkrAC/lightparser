@@ -51,11 +51,11 @@ jobs:
       # AddressSanitizer's runtime in GCC 14 hangs when the kernel places
       # mappings with more than 28 random bits (clang 18's runs itself again
       # without them): the aarch64 runners give more. This prints how many,
-      # then lowers it.
+      # then lowers it. Only root can read the setting, as well as write it.
       - name: Fewer random bits for AddressSanitizer
         if: matrix.mode == 'hosted'
         run: |
-          sysctl vm.mmap_rnd_bits
+          sudo sysctl vm.mmap_rnd_bits
           sudo sysctl -w vm.mmap_rnd_bits=28
       - name: Configure
         run: ./configure ${{ matrix.mode }}
