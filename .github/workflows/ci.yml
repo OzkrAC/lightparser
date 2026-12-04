@@ -36,6 +36,13 @@ jobs:
     env:
       CC: ${{ matrix.cc }}
       CFLAGS: -Werror
+      # GCC 14's AddressSanitizer on aarch64 spends nearly all its time
+      # allocating fake stacks, which catch a local used after its function
+      # returned: lpc --run --split over the slowest corpus input took more
+      # than 90 s there, against 2.8 s without them, and the cell ran out of
+      # time. Only that cell goes without them; the other hosted cells keep
+      # the check.
+      ASAN_OPTIONS: ${{ matrix.runner == 'ubuntu-24.04-arm' && matrix.cc == 'gcc-14' && 'detect_stack_use_after_return=0' || '' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -52,31 +59,6 @@ jobs:
         run: ./configure ${{ matrix.mode }}
       - name: Build
         run: ninja
-      # For now, while the aarch64 gcc-14 hosted cell runs out of time: there
-      # lpc --run --split over the slowest corpus input takes more than 90 s,
-      # where the other hosted cells take 3 to 6. How long it takes without
-      # AddressSanitizer's fake stacks, and gdb's backtraces of it with them,
-      # every 10 s, as annotations. To go when that cell passes.
-      - name: Sample lpc
-        if: matrix.mode == 'hosted' && matrix.runner == 'ubuntu-24.04-arm' && matrix.cc == 'gcc-14'
-        run: |
-          sudo apt-get install -y gdb > /dev/null
-          run="build/lpc/lpc --run --split formats/http1.lps server tests/corpus/http1/server/head_over_limit.in"
-          s=$EPOCHREALTIME
-          if ASAN_OPTIONS=detect_stack_use_after_return=0 timeout 90 $run > /dev/null; then r=0; else r=$?; fi
-          echo "::notice title=no fake stacks::exit $r after $(awk -v a="$s" -v b="$EPOCHREALTIME" 'BEGIN { printf "%.2f", b - a }') s"
-          $run > /dev/null 2>&1 &
-          pid=$!
-          for i in 1 2 3 4 5 6; do
-            sleep 10
-            kill -0 "$pid" 2> /dev/null || { echo "::notice title=sample $i::lpc has ended"; break; }
-            out=$(sudo gdb -p "$pid" -batch -ex "set print frame-arguments none" -ex "bt 40" \
-                    -ex "frame function run_once" -ex "print length" 2> /dev/null || true)
-            bt=$(printf '%s\n' "$out" | grep -E '^(#|\$1)' |
-                   sed -E 's/ 0x[0-9a-f]+ in / /; s/ \([^)]*\)//; s/ at tools\/lpc\// /' | cut -c1-120)
-            echo "::notice title=sample $i::$(printf '%s\n' "$bt" | sed 's/%/%25/g' | awk 'BEGIN { ORS = "%0A" } { print }')"
-          done
-          kill "$pid" 2> /dev/null || true
       - name: Test
         run: ninja test
 
