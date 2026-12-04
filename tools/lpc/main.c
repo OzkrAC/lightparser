@@ -631,8 +631,10 @@ static uint8_t run_once(const lpc_program *program, const lpc_decl *start, const
 }
 
 /* The input --run reads: held, as files[] holds the sources, until lpc
- * exits. */
-static const uint8_t *run_input;
+ * exits, so that LeakSanitizer finds it reachable. volatile, because
+ * nothing reads it back: gcc drops a static that's only written, store and
+ * all, and the input would be reported as leaked. */
+static const uint8_t *volatile run_input;
 
 static int run_main(const lpc_program *program, const char *start_name, char **params, int param_count,
                     const char *input_path, bool split, lpc_memory *memory) {
