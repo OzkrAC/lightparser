@@ -55,12 +55,32 @@ jobs:
       - name: Fewer random bits for AddressSanitizer
         if: matrix.mode == 'hosted'
         run: |
-          sudo sysctl vm.mmap_rnd_bits
+          echo "::notice title=vm.mmap_rnd_bits::$(sudo sysctl -n vm.mmap_rnd_bits) before"
           sudo sysctl -w vm.mmap_rnd_bits=28
       - name: Configure
         run: ./configure ${{ matrix.mode }}
       - name: Build
         run: ninja
+      # For now, while the aarch64 gcc-14 hosted cell runs out of time in
+      # the corpus: how long lpc takes on a small input and on the slowest,
+      # whole and split, as annotations, since ninja shows the corpus's
+      # output only once it ends. To go when that cell passes.
+      - name: Time lpc
+        if: matrix.mode == 'hosted'
+        run: |
+          t() {
+            label=$1; shift
+            s=$EPOCHREALTIME
+            if timeout 90 build/lpc/lpc "$@" > /dev/null 2> "$RUNNER_TEMP/err"; then r=0; else r=$?; fi
+            echo "::notice title=lpc::$label: exit $r after $(awk -v a="$s" -v b="$EPOCHREALTIME" 'BEGIN { printf "%.2f", b - a }') s"
+            head -3 "$RUNNER_TEMP/err"
+          }
+          t "check http1" formats/http1.lps
+          t "json object whole" --run formats/json.lps document tests/corpus/json/document/object.in
+          t "json object split" --run --split formats/json.lps document tests/corpus/json/document/object.in
+          t "json depth_32 split" --run --split formats/json.lps document tests/corpus/json/document/depth_32.in
+          t "http1 head_over_limit whole" --run formats/http1.lps server tests/corpus/http1/server/head_over_limit.in
+          t "http1 head_over_limit split" --run --split formats/http1.lps server tests/corpus/http1/server/head_over_limit.in
       - name: Test
         run: ninja test
 
