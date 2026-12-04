@@ -1,0 +1,3 @@
+tests/lpc/errors/render_class.lps:2:10: error: an empty class, which matches nothing
+  rule r = [];  # nothing
+           ^~

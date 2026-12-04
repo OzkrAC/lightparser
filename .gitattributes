@@ -1,0 +1,2 @@
+tests/lpc/parse/crlf.lps -text
+tests/lpc/errors/*.lps -text

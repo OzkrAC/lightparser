@@ -1,0 +1,3 @@
+tests/lpc/errors/render_word.lps:2:6: error: a reserved word, which can't be a name (docs/language.md lists them)
+  rule bytes = u8;
+       ^~~~~

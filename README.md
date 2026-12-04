@@ -82,8 +82,7 @@ smuggling attacks work.
 
 ## What the engine guarantees
 
-These hold for every format the verifier accepts, and every input
-([docs/guarantees.md](docs/guarantees.md)):
+These hold for every format the verifier accepts, and every input:
 
 1. **Memory safety.** It reads and writes only the memory it was given.
 2. **Bounded time.** A parse is linear in the input. No input can make it
@@ -138,8 +137,8 @@ libc, which comes in as a git submodule. You need GCC and ninja.
 git clone --recurse-submodules https://github.com/OzkrAC/lightparser.git
 cd lightparser
 ./configure debug        # or release, tiny, ubsan, hosted
-ninja                    # lightc, lpc, the tests, the header and the examples
-ninja test               # lpc's unit tests and its cases
+ninja                    # lightc, lpc and its tests, and compile the header
+ninja test               # lpc's unit tests, its cases and the format corpora
 ```
 
 Then try lpc on a format:
@@ -148,12 +147,13 @@ Then try lpc on a format:
 build/lpc/lpc formats/http1.lps            # check it: silent when it's fine
 build/lpc/lpc --types formats/http1.lps    # the C types of its values
 build/lpc/lpc --tree formats/http1.lps     # the syntax tree
+build/lpc/lpc --run formats/json.lps document in.json   # parse a file, print the events
 ```
 
 The `hosted` mode builds with the C library under AddressSanitizer and
 UndefinedBehaviorSanitizer, which needs clang, or GCC with libasan and
-libubsan. `sh ci/headers.sh gcc clang` compiles the headers and examples
-as C23 and C17.
+libubsan. `sh ci/headers.sh gcc clang` compiles the headers as C23 and
+C17.
 
 configure looks for lightc in `LIGHTC=/path` first, then the submodule, then
 `../lightc/`. It needs lightc 0.2.1 or newer.

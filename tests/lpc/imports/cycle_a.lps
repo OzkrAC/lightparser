@@ -1,0 +1,4 @@
+# Imports cycle_b.lps, which imports this file: each is read once.
+
+import "cycle_b.lps";
+rule a = u8;

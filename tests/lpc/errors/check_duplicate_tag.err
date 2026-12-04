@@ -1,0 +1,6 @@
+tests/lpc/errors/check_duplicate_tag.lps:2:27: error: a second tag named a
+  rule r = choice { a: "x"; a: "y"; };
+                            ^
+tests/lpc/errors/check_duplicate_tag.lps:2:19: note: the first is here
+  rule r = choice { a: "x"; a: "y"; };
+                    ^

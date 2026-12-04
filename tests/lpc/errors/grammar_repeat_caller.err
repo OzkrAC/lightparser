@@ -1,0 +1,6 @@
+tests/lpc/errors/grammar_repeat_caller.lps:3:18: error: a repetition's element and what follows it can both start with 'x': the element through [a-z], and what follows through "x"
+  rule list = [a-z]*;
+                   ^
+tests/lpc/errors/grammar_repeat_caller.lps:4:18: note: what follows can start with it here
+  rule r = { list; "x"; };
+                   ^

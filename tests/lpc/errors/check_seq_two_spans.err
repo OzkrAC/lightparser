@@ -1,0 +1,6 @@
+tests/lpc/errors/check_seq_two_spans.lps:2:29: error: a sequence with two values: give each a name in a record
+  rule r = "<" span([a]+) "," bytes[2] ">";
+                              ^
+tests/lpc/errors/check_seq_two_spans.lps:2:14: note: the first is here
+  rule r = "<" span([a]+) "," bytes[2] ">";
+               ^
