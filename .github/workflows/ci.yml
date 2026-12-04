@@ -48,39 +48,35 @@ jobs:
             sudo tee /etc/apt/apt.conf.d/80-lightparser-ci > /dev/null
           sudo apt-get update
           sudo apt-get install -y ninja-build ${{ matrix.cc }}
-      # AddressSanitizer's runtime in GCC 14 hangs when the kernel places
-      # mappings with more than 28 random bits (clang 18's runs itself again
-      # without them): the aarch64 runners give more. This prints how many,
-      # then lowers it. Only root can read the setting, as well as write it.
-      - name: Fewer random bits for AddressSanitizer
-        if: matrix.mode == 'hosted'
-        run: |
-          echo "::notice title=vm.mmap_rnd_bits::$(sudo sysctl -n vm.mmap_rnd_bits) before"
-          sudo sysctl -w vm.mmap_rnd_bits=28
       - name: Configure
         run: ./configure ${{ matrix.mode }}
       - name: Build
         run: ninja
-      # For now, while the aarch64 gcc-14 hosted cell runs out of time in
-      # the corpus: how long lpc takes on a small input and on the slowest,
-      # whole and split, as annotations, since ninja shows the corpus's
-      # output only once it ends. To go when that cell passes.
-      - name: Time lpc
-        if: matrix.mode == 'hosted'
+      # For now, while the aarch64 gcc-14 hosted cell runs out of time: there
+      # lpc --run --split over the slowest corpus input takes more than 90 s,
+      # where the other hosted cells take 3 to 6. How long it takes without
+      # AddressSanitizer's fake stacks, and gdb's backtraces of it with them,
+      # every 10 s, as annotations. To go when that cell passes.
+      - name: Sample lpc
+        if: matrix.mode == 'hosted' && matrix.runner == 'ubuntu-24.04-arm' && matrix.cc == 'gcc-14'
         run: |
-          t() {
-            label=$1; shift
-            s=$EPOCHREALTIME
-            if timeout 90 build/lpc/lpc "$@" > /dev/null 2> "$RUNNER_TEMP/err"; then r=0; else r=$?; fi
-            echo "::notice title=lpc::$label: exit $r after $(awk -v a="$s" -v b="$EPOCHREALTIME" 'BEGIN { printf "%.2f", b - a }') s"
-            head -3 "$RUNNER_TEMP/err"
-          }
-          t "check http1" formats/http1.lps
-          t "json object whole" --run formats/json.lps document tests/corpus/json/document/object.in
-          t "json object split" --run --split formats/json.lps document tests/corpus/json/document/object.in
-          t "json depth_32 split" --run --split formats/json.lps document tests/corpus/json/document/depth_32.in
-          t "http1 head_over_limit whole" --run formats/http1.lps server tests/corpus/http1/server/head_over_limit.in
-          t "http1 head_over_limit split" --run --split formats/http1.lps server tests/corpus/http1/server/head_over_limit.in
+          sudo apt-get install -y gdb > /dev/null
+          run="build/lpc/lpc --run --split formats/http1.lps server tests/corpus/http1/server/head_over_limit.in"
+          s=$EPOCHREALTIME
+          if ASAN_OPTIONS=detect_stack_use_after_return=0 timeout 90 $run > /dev/null; then r=0; else r=$?; fi
+          echo "::notice title=no fake stacks::exit $r after $(awk -v a="$s" -v b="$EPOCHREALTIME" 'BEGIN { printf "%.2f", b - a }') s"
+          $run > /dev/null 2>&1 &
+          pid=$!
+          for i in 1 2 3 4 5 6; do
+            sleep 10
+            kill -0 "$pid" 2> /dev/null || { echo "::notice title=sample $i::lpc has ended"; break; }
+            out=$(sudo gdb -p "$pid" -batch -ex "set print frame-arguments none" -ex "bt 40" \
+                    -ex "frame function run_once" -ex "print length" 2> /dev/null || true)
+            bt=$(printf '%s\n' "$out" | grep -E '^(#|\$1)' |
+                   sed -E 's/ 0x[0-9a-f]+ in / /; s/ \([^)]*\)//; s/ at tools\/lpc\// /' | cut -c1-120)
+            echo "::notice title=sample $i::$(printf '%s\n' "$bt" | sed 's/%/%25/g' | awk 'BEGIN { ORS = "%0A" } { print }')"
+          done
+          kill "$pid" 2> /dev/null || true
       - name: Test
         run: ninja test
 
