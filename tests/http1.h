@@ -3,8 +3,10 @@
  *
  * Written by hand until lpc writes headers (ROADMAP 2.1). Every name, type
  * and offset follows docs/language.md's rules for the generated header, and
- * tests/test_lpc.c checks that lpc lays out the same types. The two sizes
- * and the layout id are illustrative: lpc computes them.
+ * tests/test_lpc.c checks that lpc lays out the same types, and that the
+ * window is lpc's bound (lpc --report). The memory and the layout id are
+ * illustrative: lpc bounds the values' memory, 14504 bytes here, and the
+ * engine's stacks come with the engine.
  */
 #ifndef HTTP1_LPS_H
 #define HTTP1_LPS_H

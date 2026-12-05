@@ -18,7 +18,8 @@
 # What a program does with the names (lightbox refuses ".." and absolute
 # paths, for one) is its policy, not the format's, and stays in the program.
 
-const BLOCK = 512;
+const BLOCK       = 512;
+const MAX_RECORDS = 512;     # a pax extended header's records
 
 # A field of n bytes holding octal digits, padded with NULs or spaces.
 rule octal(n: u64)     = in[n] (oct{1,n} [\0 ]*);
@@ -65,7 +66,7 @@ unit zero_block limit BLOCK = skip([\0]{512});
 # The records of a pax extended header ('x'): "<len> <keyword>=<value>\n",
 # where <len> counts the whole record, its own digits too.
 unit pax_records limit 65536 = {
-  records: pax_record*;
+  records: pax_record{0,MAX_RECORDS};              # STRICT: more is refused
   check one_each: unique(records, keyword);        # STRICT: readers differ on which of two wins
   let has_size = any(records where keyword == "size");
   let size = if has_size then find(records where keyword == "size").value as dec{1,20} else 0;   # not a number: refused

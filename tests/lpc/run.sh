@@ -2,15 +2,17 @@
 # run.sh — lpc's cases, as `ninja test` runs them.
 #
 #   sh tests/lpc/run.sh build/lpc/lpc            check them all
-#   sh tests/lpc/run.sh build/lpc/lpc --update   rewrite the .tree and .types files
+#   sh tests/lpc/run.sh build/lpc/lpc --update   rewrite the .tree, .types and .report files
 #
 #   1. Every format in formats/ and formats/lib/ checks, and each of
 #      formats/X.lps has the C types in tests/lpc/formats/X.types, as
-#      `lpc --types` prints them.
+#      `lpc --types` prints them, and the bounds in X.report, as
+#      `lpc --report` prints them; tests/corpus/X.lps, a format made for the
+#      corpus, has its bounds in tests/corpus/X.report.
 #   2. Each tests/lpc/parse/X.lps parses to the tree in X.tree, as
 #      `lpc --tree` prints it, and each tests/lpc/types/X.lps has the C
-#      types in X.types. --update rewrites the .tree and .types files: read
-#      the diff.
+#      types in X.types. --update rewrites the .tree, .types and .report
+#      files: read the diff.
 #   3. Each tests/lpc/errors/X.lps fails with status 1, and the first line
 #      lpc writes is the one its first line names:
 #        # expect: LINE:COLUMN: MESSAGE
@@ -93,6 +95,10 @@ expect_output() {
 for f in formats/*.lps; do
     name=${f##*/}
     expect_output --types "$f" "tests/lpc/formats/${name%.lps}.types" types
+    expect_output --report "$f" "tests/lpc/formats/${name%.lps}.report" bounds
+done
+for f in tests/corpus/*.lps; do
+    expect_output --report "$f" "${f%.lps}.report" bounds
 done
 for f in formats/lib/*.lps; do
     checks=$((checks + 1))
@@ -155,6 +161,14 @@ expect_error "a name declared here and in an import" 1 \
     "$i/imports_duplicate.lps:5:1: error: a second declaration named b" "$lpc" $i/imports_duplicate.lps
 expect_error "a NUL in an import's path" 1 \
     "$i/imports_nul.lps:3:1: error: an import whose path is too long, or holds a NUL" "$lpc" $i/imports_nul.lps
+
+expect_error "two of --types, --report and --run" 2 \
+    "lpc: --tree, --types, --report and --run or --counts: one of them" "$lpc" --types --report formats/pcap.lps
+expect_error "--split without --run" 2 "lpc: --split goes with --run" "$lpc" --split formats/pcap.lps
+expect_error "--split with --counts" 2 "lpc: --split goes with --run" \
+    "$lpc" --counts --split formats/pcap.lps capture tests/corpus/pcap/capture/no_packets.in
+expect_error "--counts without an input" 2 "lpc: --counts needs a format, a unit or protocol, and an input" \
+    "$lpc" --counts formats/pcap.lps capture
 
 # The first error ends the run: the second file isn't read.
 expect_error "the first error" 1 "tests/lpc/errors/term_missing.lps:2:10: *" \

@@ -272,7 +272,7 @@ fi
 
 # lpc's library: everything but its main and its system layer. It calls
 # nothing in liblightc.a, so every mode builds it the same way.
-LPC_LIB="lex parse dump check layout analyze run"
+LPC_LIB="lex parse dump check layout analyze bounds run"
 LPC_OBJS=""
 for f in $LPC_LIB main; do
     LPC_OBJS="$LPC_OBJS \$builddir/lpc/$f.o"

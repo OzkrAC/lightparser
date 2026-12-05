@@ -80,6 +80,7 @@ typedef struct region {
     const uint8_t *delim;         /* R_RUN */
     uint32_t       delim_length;
     uint64_t       checked;       /* R_RUN: no position before it starts the delimiter */
+    uint64_t       seen;          /* R_RUN: past the last byte its search looked at */
 } region;
 
 /* What's at a position: a byte, the end of a region or of the input, the
@@ -122,6 +123,7 @@ typedef struct binding {
     uint8_t        *data;      /* the unit's value, in its C layout */
     value           var;
     uint64_t        serial;
+    uint64_t        bytes;     /* the unit's, which stay in the window while it's held */
 } binding;
 
 /* A rule, unit or protocol being run: its arguments, and the scopes in it. */
@@ -195,6 +197,16 @@ typedef struct {
     decision         **decisions;     /* by term, open addressing */
     uint32_t           decision_mask;
     uint32_t           decision_count;
+
+    /* What the run uses, counted as docs/vm.md's Memory says (lpc_counts):
+     * not what lpc_run allocates, which is more. */
+    uint64_t           out, cons;     /* the output area and the construction stack */
+    uint64_t           memory_peak;
+    uint64_t           pinned;        /* bytes of the units the protocol holds */
+    uint64_t           unit_start;    /* the unit being parsed's first byte, or FAR */
+    uint64_t           window_peak;
+    uint8_t           *examined;      /* by byte of the input, or NULL */
+    uint32_t           expressions;   /* being evaluated, inside one another */
 } rt;
 
 /* --- Failing ------------------------------------------------------------------- */
@@ -249,6 +261,37 @@ static void copy(uint8_t *to, const uint8_t *from, uint64_t n) {
     for (uint64_t i = 0; i < n; i++) to[i] = from[i];
 }
 
+/* --- Counting ------------------------------------------------------------------ */
+
+/* The engine gives each value it holds a multiple of 8 bytes. */
+static uint64_t rounded(uint64_t n) {
+    return (n + 7) & ~(uint64_t)7;
+}
+
+/* The memory in use now, and `extra` for a copy on its way. */
+static void count_memory(rt *r, uint64_t extra) {
+    uint64_t level = r->out + r->cons + extra;
+    if (level > r->memory_peak) r->memory_peak = level;
+}
+
+/* A look at input byte `p`: the window holds the units held, and the bytes
+ * from the unit's start, or outside one from the first not passed on. */
+static void count_window(rt *r, uint64_t p) {
+    uint64_t base = r->unit_start != FAR ? r->unit_start : r->pos;
+    if (p < base) return;
+    uint64_t level = r->pinned + (p + 1 - base);
+    if (level > r->window_peak) r->window_peak = level;
+}
+
+/* One more examination of each byte from `from` to before `to`. */
+static void count_examined(rt *r, uint64_t from, uint64_t to) {
+    if (r->examined == NULL) return;
+    if (to > r->available) to = r->available;
+    for (uint64_t x = from; x < to; x++) {
+        if (r->examined[x] < UINT8_MAX) r->examined[x]++;
+    }
+}
+
 static void emit(rt *r, lpc_event e) {
     if (r->events != NULL && r->events->event != NULL) {
         r->events->event(r->events->context, &e);
@@ -285,6 +328,7 @@ static token probe_run(rt *r, region *g, uint64_t p) {
         if (t.kind != T_BYTE) {
             return missing();
         }
+        if (x + 1 > g->seen) g->seen = x + 1;
         bool occurs = t.byte == g->delim[0];
         for (uint32_t k = 1; occurs && k < g->delim_length; k++) {
             token u = probe_from(r, g->up, x + k, false);
@@ -292,6 +336,7 @@ static token probe_run(rt *r, region *g, uint64_t p) {
                 return u;
             }
             occurs = u.kind == T_BYTE && u.byte == g->delim[k];
+            if (u.kind == T_BYTE && x + k + 1 > g->seen) g->seen = x + k + 1;
         }
         if (occurs) {
             g->has_end = true;
@@ -331,9 +376,11 @@ static token probe_from(rt *r, region *g, uint64_t p, bool inside) {
         }
     }
     if (p < r->available) {
+        count_window(r, p);
         return byte_token(r->input[p]);
     }
     if (!r->ended) {
+        count_window(r, p);
         return (token){ .kind = T_NEED };
     }
     return inside ? missing() : end_token(LPC_REASON_TRUNCATED, NULL);
@@ -535,6 +582,8 @@ static uint8_t *place(rt *r, dest d, const lpc_type *t) {
     uint8_t *p = allocate(r, size_of(t));
     if (p != NULL) {
         write_pointer(d.at, p);
+        r->out += rounded(size_of(t));
+        count_memory(r, 0);
     }
     return p;
 }
@@ -905,6 +954,32 @@ static bool key_of(rt *r, const lpc_expr *key, const lpc_type *element, const ui
     return true;
 }
 
+/* The order unique sorts keys in: integers by value, spans byte by byte,
+ * the shorter first when one starts the other, letters in one case. */
+static int key_order(const value *a, const value *b, bool icase) {
+    if (a->kind != LPC_TY_SPAN) return a->u < b->u ? -1 : a->u > b->u;
+    for (uint64_t i = 0; i < a->length && i < b->length; i++) {
+        uint8_t x = icase ? lower(a->data[i]) : a->data[i], y = icase ? lower(b->data[i]) : b->data[i];
+        if (x != y) return x < y ? -1 : 1;
+    }
+    return a->length < b->length ? -1 : a->length > b->length;
+}
+
+/* Sort keys[0..n) with `spare` as room for as many: a merge sort, so that
+ * unique takes n log n comparisons, not n squared. */
+static void sort_keys(value *keys, value *spare, uint64_t n, bool icase) {
+    for (uint64_t width = 1; width < n; width *= 2) {
+        for (uint64_t lo = 0; lo < n; lo += 2 * width) {
+            uint64_t mid = lo + width < n ? lo + width : n, hi = lo + 2 * width < n ? lo + 2 * width : n;
+            uint64_t i = lo, j = mid, k = lo;
+            while (i < mid && j < hi) spare[k++] = key_order(&keys[j], &keys[i], icase) < 0 ? keys[j++] : keys[i++];
+            while (i < mid) spare[k++] = keys[i++];
+            while (j < hi) spare[k++] = keys[j++];
+        }
+        for (uint64_t k = 0; k < n; k++) keys[k] = spare[k];
+    }
+}
+
 static bool builtin(rt *r, const lpc_expr *e, value *v) {
     lpc_bytes name = e->name;
     const lpc_expr_list *args[8] = { 0 };
@@ -959,20 +1034,15 @@ static bool builtin(rt *r, const lpc_expr *e, value *v) {
         const uint8_t *items = list_items(&a0, &count);
         const lpc_type *element = a0.type->element;
         uint32_t size = size_of(element);
+        value *keys = count == 0 ? NULL : allocate(r, 2 * count * sizeof *keys);
+        if (count > 0 && keys == NULL) return false;
         for (uint64_t i = 0; i < count; i++) {
-            value ki;
-            if (!key_of(r, args[1]->expr, element, items + i * size, &ki)) return false;
-            for (uint64_t j = i + 1; j < count; j++) {
-                value kj;
-                if (!key_of(r, args[1]->expr, element, items + j * size, &kj)) return false;
-                bool same = ki.kind == LPC_TY_SPAN ? same_bytes(&ki, &kj, icase) : ki.u == kj.u;
-                if (same) {
-                    *v = bool_value(e->type, false);
-                    return true;
-                }
-            }
+            if (!key_of(r, args[1]->expr, element, items + i * size, &keys[i])) return false;
         }
-        *v = bool_value(e->type, true);
+        sort_keys(keys, keys + count, count, icase);
+        bool distinct = true;
+        for (uint64_t i = 1; i < count && distinct; i++) distinct = key_order(&keys[i - 1], &keys[i], icase) != 0;
+        *v = bool_value(e->type, distinct);
         return true;
     }
     if (same_text(name, "ltrim") || same_text(name, "rtrim")) {
@@ -1036,7 +1106,20 @@ static bool builtin(rt *r, const lpc_expr *e, value *v) {
     return internal(r, "a built-in lpc doesn't know");
 }
 
+static bool evaluate(rt *r, const lpc_expr *e, value *v);
+
+/* Evaluate `e`. The frames its as parses hold on the construction stack
+ * are given back once the outermost expression is done. */
 static bool eval(rt *r, const lpc_expr *e, value *v) {
+    uint64_t cons = r->cons;
+    bool outermost = r->expressions++ == 0;
+    bool ok = evaluate(r, e, v);
+    r->expressions--;
+    if (outermost) r->cons = cons;
+    return ok;
+}
+
+static bool evaluate(rt *r, const lpc_expr *e, value *v) {
     if (r->status != RUN_OK) {
         return false;
     }
@@ -1160,6 +1243,12 @@ static bool eval(rt *r, const lpc_expr *e, value *v) {
         const lpc_type *t = e->term->type;
         uint8_t *out = allocate(r, size_of(t));
         if (out == NULL) return false;
+        if (t->kind == LPC_TY_RECORD || t->kind == LPC_TY_VARIANT || t->kind == LPC_TY_OPTIONAL) {
+            r->cons += rounded(size_of(t));     /* a frame, as long as the expression */
+            count_memory(r, 0);
+        }
+        uint32_t expressions = r->expressions;
+        r->expressions = 0;                     /* the term's own are expressions of their own */
         region g = { .up = r->top, .kind = R_AS, .has_end = true, .start = 0, .end = a.length, .base = a.data };
         as_context ac = { .up = r->as, .level = r->as_level + 1, .pos = r->pos, .base = r->base };
         region *top = r->top;
@@ -1171,6 +1260,7 @@ static bool eval(rt *r, const lpc_expr *e, value *v) {
         r->base = a.data;
         r->pos = 0;
         bool ok = term(r, e->term, whole(out)) && (r->pos == a.length || fail(r, LPC_REASON_REGION, r->pos, e->pos));
+        r->expressions = expressions;
         r->pos = ac.pos;
         r->base = base;
         r->top = top;
@@ -1626,23 +1716,34 @@ static bool read_bytes(rt *r, uint64_t n, lpc_pos pos) {
  * occurs, whole, inside what's around it. It's found before anything in it
  * is read, and not finding it fails with what's around it: REGION at its
  * end, LIMIT at the unit's limit, TRUNCATED at the input's end. */
-static bool find(rt *r, const uint8_t *d, uint32_t length, lpc_pos pos, uint64_t *at) {
+static bool search(rt *r, const uint8_t *d, uint32_t length, lpc_pos pos, uint64_t *at, uint64_t *seen) {
     for (uint64_t x = r->pos;; x++) {
         token t = probe(r, x);
         if (t.kind == T_NEED) return need_input(r);
         if (t.kind == T_LIMIT) return fail(r, LPC_REASON_LIMIT, x, pos);
         if (t.kind == T_END || t.kind == T_MISSING) return fail(r, t.reason, x, pos);
+        *seen = x + 1;
         bool occurs = t.byte == d[0];
         for (uint32_t k = 1; occurs && k < length; k++) {
             token u = probe(r, x + k);
             if (u.kind == T_NEED) return need_input(r);
             occurs = u.kind == T_BYTE && u.byte == d[k];
+            if (occurs) *seen = x + k + 1;
         }
         if (occurs) {
             *at = x;
             return true;
         }
     }
+}
+
+/* The search looks at each byte it reaches once, as the engine's does,
+ * found or not: through the delimiter, or to where it failed. */
+static bool find(rt *r, const uint8_t *d, uint32_t length, lpc_pos pos, uint64_t *at) {
+    uint64_t seen = r->pos;
+    bool ok = search(r, d, length, pos, at, &seen);
+    count_examined(r, r->pos, seen);
+    return ok;
 }
 
 static bool bytes_term(rt *r, const lpc_term *t, dest d) {
@@ -1665,10 +1766,15 @@ static bool bytes_term(rt *r, const lpc_term *t, dest d) {
 static bool record(rt *r, const lpc_term *t, dest d) {
     const lpc_type *type = t->type;
     uint8_t *data = NULL;
+    bool framed = false;               /* dropped: built in a frame, and given back */
+    uint64_t out = r->out;
     if (type != NULL && type->kind == LPC_TY_RECORD) {
         data = place(r, d, type);
-        if (data == NULL && (r->status != RUN_OK || (data = allocate(r, type->size)) == NULL)) {
-            return false;
+        if (data == NULL) {
+            if (r->status != RUN_OK || (data = allocate(r, type->size)) == NULL) return false;
+            framed = true;
+            r->cons += rounded(type->size);
+            count_memory(r, 0);
         }
     } else {
         type = NULL;
@@ -1702,6 +1808,10 @@ static bool record(rt *r, const lpc_term *t, dest d) {
         }
     }
     r->call->frames = f.up;
+    if (framed) {
+        r->cons -= rounded(type->size);
+        r->out = out;
+    }
     return ok;
 }
 
@@ -1739,6 +1849,7 @@ typedef struct {
     uint8_t *items;
     uint64_t count, room;
     uint32_t size;
+    uint64_t held;      /* counted: the elements' slots on the construction stack */
 } builder;
 
 static uint8_t *next_slot(rt *r, builder *b) {
@@ -1750,10 +1861,21 @@ static uint8_t *next_slot(rt *r, builder *b) {
         b->items = items;
         b->room = room;
     }
+    uint64_t held = rounded((b->count + 1) * b->size);
+    r->cons += held - b->held;
+    b->held = held;
+    count_memory(r, 0);
     return b->items + b->count * b->size;
 }
 
-static bool finish_list(rt *r, dest d, const lpc_type *t, const builder *b) {
+/* The elements are copied from the construction stack to the output area,
+ * both copies held as they move. */
+static bool finish_list(rt *r, dest d, const lpc_type *t, builder *b) {
+    uint64_t bytes = rounded(b->count * b->size);
+    count_memory(r, bytes);
+    r->out += bytes;
+    r->cons -= b->held;
+    b->held = 0;
     uint8_t list[16] = { 0 };
     write_pointer(list, b->items);
     write_int(list + 8, 4, b->count);
@@ -2062,8 +2184,10 @@ static bool parse_unit(rt *r, const lpc_decl *u, value *args, uint64_t n, lpc_po
         return false;
     }
     uint8_t *data = NULL;
-    if (out != NULL && u->type != NULL && (data = allocate(r, size_of(u->type))) == NULL) {
-        return false;
+    if (out != NULL && u->type != NULL) {
+        if ((data = allocate(r, size_of(u->type))) == NULL) return false;
+        r->out += rounded(size_of(u->type));    /* in the output area from the start, built in place */
+        count_memory(r, 0);
     }
     region limit = { .up = r->top, .kind = R_LIMIT, .has_end = true, .start = r->pos,
                      .end = add_far(r->pos, u->expr->folded) };
@@ -2073,8 +2197,12 @@ static bool parse_unit(rt *r, const lpc_decl *u, value *args, uint64_t n, lpc_po
     unit_context saved = enter_unit(r, u);
     call c = { .up = r->call, .decl = u, .args = args };
     r->call = &c;
+    uint64_t start = r->pos, outer = r->unit_start;
+    r->unit_start = start;
     bool ok = term(r, u->term, data != NULL ? whole(data) : discard) &&
               (n == FAR || r->pos == length.end || fail(r, LPC_REASON_REGION, r->pos, pos));
+    r->unit_start = outer;
+    count_examined(r, start, r->pos);           /* the bytes the unit read */
     r->call = c.up;
     leave_unit(r, saved);
     r->top = top;
@@ -2093,6 +2221,7 @@ static void release(rt *r, binding *mark) {
         if (b->delivered) {
             emit(r, (lpc_event){ .kind = LPC_EV_RELEASE, .unit = b->unit, .value = b->data, .serial = b->serial });
         }
+        r->pinned -= b->bytes;
     }
     r->call->bindings = mark;
 }
@@ -2129,7 +2258,10 @@ static bool pass_until(rt *r, const uint8_t *delim, uint32_t length, bool as_dat
     while ((t = probe(r, r->pos)).kind == T_BYTE) {
         r->pos++;
     }
-    if (delim != NULL) r->top = g.up;
+    if (delim != NULL) {
+        r->top = g.up;
+        count_examined(r, g.start, g.seen);
+    }
     if (as_data && r->pos > start) {
         emit(r, (lpc_event){ .kind = LPC_EV_DATA, .offset = start, .length = r->pos - start });
     }
@@ -2170,6 +2302,7 @@ static bool run_protocol(rt *r, const lpc_stmt *s) {
             ok = fail(r, t.reason, r->pos, s->pos);
         }
     }
+    if (s->delims != NULL) count_examined(r, g.start, g.seen);   /* the delimiter's bytes too */
     r->top = g.up;
     return ok;
 }
@@ -2184,10 +2317,16 @@ static bool statement(rt *r, const lpc_stmt *s, bool *broke) {
         if (!eval_args(r, s->decl, s->args, &args)) return false;
         if (s->count != NULL && !eval_u64(r, s->count, &n)) return false;
         if (s->kind == LPC_S_SKIP) {
-            return parse_unit(r, s->decl, args, n, s->pos, NULL);
+            uint64_t out = r->out;
+            bool ok = parse_unit(r, s->decl, args, n, s->pos, NULL);
+            r->out = out;              /* nothing of a dropped unit is kept */
+            return ok;
         }
         binding *b = allocate(r, sizeof *b);
+        uint64_t start = r->pos;
         if (b == NULL || !parse_unit(r, s->decl, args, n, s->pos, &b->data)) return false;
+        b->bytes = r->pos - start;
+        r->pinned += b->bytes;
         b->name = s->name;
         b->unit = s->decl;
         b->serial = ++r->serial;
@@ -2229,6 +2368,7 @@ static bool statement(rt *r, const lpc_stmt *s, bool *broke) {
         for (uint64_t i = 0; i < k; i++) {
             uint8_t b;
             if (!byte_at(r, r->pos, &b, s->pos)) return false;
+            count_examined(r, r->pos, r->pos + 1);
             if (!s->pad_any && b != s->bytes.data[0]) return fail(r, LPC_REASON_MISMATCH, r->pos, s->pos);
             r->pos++;
         }
@@ -2287,10 +2427,12 @@ static bool statement(rt *r, const lpc_stmt *s, bool *broke) {
 /* A block: its statements until one breaks, then the end of its bindings. */
 static bool block(rt *r, const lpc_stmt *s, bool *broke) {
     binding *mark = r->call->bindings;
+    uint64_t out = r->out;
     for (; s != NULL && !*broke; s = s->next) {
         if (!statement(r, s, broke)) return false;
     }
     release(r, mark);
+    r->out = out;              /* the output area goes back to where the block began */
     return true;
 }
 
@@ -2298,8 +2440,10 @@ static bool block(rt *r, const lpc_stmt *s, bool *broke) {
 
 static bool start_unit(rt *r, const lpc_decl *u, value *args) {
     uint8_t *data = NULL;
-    if (u->type != NULL && (data = allocate(r, size_of(u->type))) == NULL) {
-        return false;
+    if (u->type != NULL) {
+        if ((data = allocate(r, size_of(u->type))) == NULL) return false;
+        r->out += rounded(size_of(u->type));
+        count_memory(r, 0);
     }
     region limit = { .kind = R_LIMIT, .has_end = true, .start = 0, .end = u->expr->folded };
     region all = { .up = &limit, .kind = R_INPUT, .has_end = r->ended, .start = 0, .end = r->available };
@@ -2308,9 +2452,12 @@ static bool start_unit(rt *r, const lpc_decl *u, value *args) {
     call c = { .decl = u, .args = args };
     r->call = &c;
     /* All the bytes it's given: a byte after it is one it doesn't allow. */
+    r->unit_start = 0;
     bool ok = term(r, u->term, data != NULL ? whole(data) : discard) &&
               (r->pos == r->available || fail(r, LPC_REASON_MISMATCH, r->pos, u->pos)) &&
               (r->ended || need_input(r));
+    count_examined(r, 0, r->pos);
+    r->unit_start = FAR;
     leave_unit(r, saved);
     r->top = NULL;
     if (!ok) return false;
@@ -2329,15 +2476,9 @@ static bool start_protocol(rt *r, const lpc_decl *p, value *args) {
     return t.kind != T_BYTE || fail(r, LPC_REASON_MISMATCH, r->pos, p->pos);
 }
 
-uint8_t lpc_run(const lpc_program *program, const lpc_decl *start,
-                const lpc_arg *args, uint32_t arg_count,
-                const uint8_t *input, size_t length, bool ended,
-                lpc_memory *memory, const lpc_events *events, lpc_fault *fault) {
-    *fault = (lpc_fault){ 0 };
-    rt r = {
-        .program = program, .memory = memory, .events = events, .fault = fault,
-        .input = input, .available = length, .ended = ended, .base = input, .max_depth = FAR,
-    };
+/* Start `start` with its arguments, and end with DONE, ERROR or NEED_INPUT. */
+static uint8_t run(rt *r, const lpc_decl *start, const lpc_arg *args, uint32_t arg_count) {
+    lpc_fault *fault = r->fault;
     if (start->kind != LPC_D_UNIT && start->kind != LPC_D_PROTOCOL) {
         fault->internal = "what's started is neither a unit nor a protocol";
         return 0;
@@ -2348,7 +2489,7 @@ uint8_t lpc_run(const lpc_program *program, const lpc_decl *start,
         fault->internal = "the arguments don't match the parameters";
         return 0;
     }
-    value *values = n == 0 ? NULL : allocate(&r, (uint64_t)n * sizeof *values);
+    value *values = n == 0 ? NULL : allocate(r, (uint64_t)n * sizeof *values);
     if (n > 0 && values == NULL) {
         return 0;
     }
@@ -2365,22 +2506,47 @@ uint8_t lpc_run(const lpc_program *program, const lpc_decl *start,
         case LPC_TYPE_SPAN: values[i] = span_value(p->value_type, args[i].bytes.data, args[i].bytes.length); break;
         }
     }
-    bool ok = start->kind == LPC_D_UNIT ? start_unit(&r, start, values) : start_protocol(&r, start, values);
+    bool ok = start->kind == LPC_D_UNIT ? start_unit(r, start, values) : start_protocol(r, start, values);
     if (ok) {
-        emit(&r, (lpc_event){ .kind = LPC_EV_DONE });
+        emit(r, (lpc_event){ .kind = LPC_EV_DONE });
         return LPC_EV_DONE;
     }
-    switch ((run_status)r.status) {
+    switch ((run_status)r->status) {
     case RUN_ERROR:
-        emit(&r, (lpc_event){ .kind = LPC_EV_ERROR });
+        emit(r, (lpc_event){ .kind = LPC_EV_ERROR });
         return LPC_EV_ERROR;
     case RUN_NEED:
-        emit(&r, (lpc_event){ .kind = LPC_EV_NEED_INPUT });
+        emit(r, (lpc_event){ .kind = LPC_EV_NEED_INPUT });
         return LPC_EV_NEED_INPUT;
     default:
         if (fault->internal == NULL) fault->internal = "a failure with no reason";
         return 0;
     }
+}
+
+uint8_t lpc_run(const lpc_program *program, const lpc_decl *start,
+                const lpc_arg *args, uint32_t arg_count,
+                const uint8_t *input, size_t length, bool ended,
+                lpc_memory *memory, const lpc_events *events, lpc_fault *fault, lpc_counts *counts) {
+    *fault = (lpc_fault){ 0 };
+    rt r = {
+        .program = program, .memory = memory, .events = events, .fault = fault,
+        .input = input, .available = length, .ended = ended, .base = input, .max_depth = FAR,
+        .unit_start = FAR,
+    };
+    if (counts != NULL) {
+        *counts = (lpc_counts){ 0 };
+        if (length > 0 && (r.examined = allocate(&r, length)) == NULL) return 0;
+    }
+    uint8_t kind = run(&r, start, args, arg_count);
+    if (counts != NULL) {
+        counts->memory = r.memory_peak;
+        counts->window = r.window_peak;
+        for (size_t i = 0; i < length; i++) {
+            if (r.examined[i] > counts->examined) counts->examined = r.examined[i];
+        }
+    }
+    return kind;
 }
 
 /* --- Writing events ------------------------------------------------------------ */

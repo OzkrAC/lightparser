@@ -9,6 +9,13 @@ unit, rule and check. lpc's reference interpreter runs it whole and split
 of the events is the one stated; the others are listed. The rest of an .out,
 the values, is read by eye, once, when a case is added.
 
+A witness, reach_*, is an input that takes a unit or protocol to its bounds,
+as lpc --report states them: it runs whole (lpc --counts), must end as
+stated, and each count must come within what the case allows of its bound,
+nothing when it reaches it. What it allows is at most an element of each
+list, and the case says why it isn't nothing. Every unit and protocol of a
+format must have a witness for each of its three bounds.
+
 The inputs captured from other programs, Python's tarfile, email and ssl,
 are the corpus's own files: this reads them back as they are. run.sh, not
 this, is what `ninja test` runs.
@@ -27,7 +34,18 @@ cases = []
 
 
 def case(fmt, start, name, data, expect, args=()):
-    cases.append((fmt, start, name, bytes(data), expect, list(args)))
+    cases.append((fmt, start, name, bytes(data), expect, list(args), None))
+
+
+BOUNDS = ("memory", "window", "examined")
+
+
+def reach(fmt, start, name, data, expect, args=(), **short):
+    """A witness to START's bounds: memory=N, window=N and examined=N say
+    the most each count may be short of its bound, a bound it doesn't name
+    being one it doesn't witness."""
+    assert set(short) <= set(BOUNDS), short
+    cases.append((fmt, start, "reach_" + name, bytes(data), expect, list(args), short))
 
 
 def err(reason, off, unit=None, rule=None, check=None):
@@ -173,6 +191,30 @@ def http1():
     d = req(b"POST", fields=te, body=b"5\r\nhello\r\n")
     c("chunked_cut", d, err("TRUNCATED", len(d), "chunk_line"))
 
+    # Bounds. A head of 16384 bytes, the unit's limit, with 100 fields, the
+    # most: a 48-byte value each, held twice as the list is copied. The
+    # server holds such a head, chunked, while it reads trailers as large.
+    exact = dict(memory=0, window=0, examined=0)
+
+    def filled(size, *lines):
+        """Lines and the empty line after them, the last padded to `size` bytes."""
+        short = size - len(H(*lines))
+        return H(*lines[:-1], lines[-1] + b"a" * short)
+
+    fields = [b"X-%d: v" % i for i in range(98)]
+    head = filled(16384, b"GET / HTTP/1.1", b"Host: a", b"X: v", *fields)
+    reach("http1", "request_head", "largest", head, DONE, **exact)
+    trailers = filled(16384, b"X: v", b"Y: v", *fields)
+    reach("http1", "trailer_section", "largest", trailers, DONE, **exact)
+    head = filled(16384, b"POST / HTTP/1.1", b"Host: a", b"Transfer-Encoding: chunked", *fields)
+    reach("http1", "server", "largest", head + b"0\r\n" + trailers, DONE, **exact)
+    # 16 extensions, the most, a 40-byte value each, the last padded to the
+    # limit with a quoted value.
+    line = b"0" + b";e" * 15 + b";e=\"\"\r\n"
+    line = line[:-3] + b"q" * (4096 - len(line)) + line[-3:]
+    reach("http1", "chunk_line", "largest", line, DONE, **exact)
+    reach("http1", "crlf", "any", b"\r\n", DONE, **exact)
+
 
 # --- json ------------------------------------------------------------------
 
@@ -223,6 +265,18 @@ def json():
     c("empty", b"", err("TRUNCATED", 0, "document", "value"))
     c("string_cut", b'"abc', err("TRUNCATED", 4, "document", "string"))
     c("single_quotes", b"'a'", err("MISMATCH", 0, "document", "value"))
+
+    # Bounds. Arrays of zeros, 2 bytes and a 24-byte value each, in an array:
+    # each holds 100000, the most, but the first, which takes what's left
+    # of the 2^22 bytes. The last array's copy, with the others already
+    # copied, is the peak. The bound, whose lines are straight, counts parts
+    # of items more: at most one of each array, held twice at its copy.
+    full = b"[" + b"0," * 99999 + b"0]"
+    k = (2**22 - 2) // (len(full) + 1)
+    m = (2**22 - 2 - k * (len(full) + 1) - 2) // 2
+    d = b"[" + b"[" + b"0," * (m - 1) + b"0]," + b",".join([full] * k) + b"]"
+    d += b" " * (2**22 - len(d))
+    reach("json", "document", "most_items", d, DONE, memory=(k + 2) * 2 * 24, window=0, examined=0)
 
 
 
@@ -275,6 +329,14 @@ def msgpack():
     doc("empty", b"", err("TRUNCATED", 0, "document", "value"))
     stream("cut_after_one", b"\x01\x92\x01", err("TRUNCATED", 3, "document", "value"))
 
+    # Bounds. An array32 of nils, as many as 2^20 bytes hold: a byte each,
+    # and a 40-byte value, held twice as the list is copied. The bound,
+    # whose lines are straight, counts a part of an item more: at most one.
+    n = 2**20 - 5
+    d = b"\xdd" + struct.pack(">I", n) + b"\xc0" * n
+    reach("msgpack", "document", "most_items", d, DONE, memory=2 * 40, window=0, examined=0)
+    reach("msgpack", "stream", "most_items", d, DONE, memory=2 * 40, window=0, examined=0)
+
 
 # --- pcap ------------------------------------------------------------------
 
@@ -323,6 +385,16 @@ def pcap():
         DONE)
     rec("order_3", struct.pack(">IIII", 1, 2, 3, 4), ["byte_order=3", "snaplen=100", "nanoseconds=false"],
         err("CHECK", 0, "record_header"))
+
+    # Bounds. Every header and record header reaches its unit's, which have
+    # nothing of variable size. A packet of a byte: the header's 24 bytes and
+    # the record header's 16 are held while the byte goes by, 41 of window,
+    # and their values, 48 and 16 bytes, are the memory.
+    exact = dict(memory=0, window=0, examined=0)
+    reach("pcap", "capture", "one_byte_packet", header() + packet(data=b"a"), DONE, **exact)
+    reach("pcap", "file_header", "any", header(), DONE, **exact)
+    reach("pcap", "record_header", "any", struct.pack("<IIII", 1, 2, 3, 4),
+          DONE, ["byte_order=1", "snaplen=100", "nanoseconds=false"], **exact)
 
 
 
@@ -413,6 +485,10 @@ def tar():
     c("pax_and_ustar_sizes_differ", pax(record(b"size", b"3")) + ustar(size=5) + pad(b"abc") + END,
       err("CHECK", 1536, check="sizes_agree"))
     c("pax_then_end", pax(record(b"path", b"a")) + END, err("CHECK", 1536, check="entry_after_ext"))
+    keys = [b"k%d" % i for i in range(513)]
+    c("pax_records_512", pax(b"".join(record(k, b"") for k in keys[:512])) + ustar() + END, DONE)
+    d = pax(b"".join(record(k, b"") for k in keys))
+    c("pax_records_513", d + ustar() + END, err("COUNT", d.index(b"8 k512=\n"), "pax_records"))   # the 513th's start
     c("pax_then_pax", pax(record(b"path", b"a")) + pax(record(b"path", b"b")) + ustar() + END,
       err("CHECK", 1536, check="entry_after_ext"))
     c("pax_size_for_dir", pax(record(b"size", b"0")) + ustar(name=b"d/", typeflag=b"5") + END,
@@ -424,6 +500,21 @@ def tar():
     c("data_cut", ustar(size=100) + b"a" * 50, err("TRUNCATED", 562))
     c("header_cut", ustar()[:300], err("TRUNCATED", 300, "block", "text"))
     c("empty", b"", err("TRUNCATED", 0, "block"))
+
+    # Bounds. 512 pax records, the most, a 40-byte value each, held twice as
+    # the list is copied: keywords of a byte, then of two, no two the same,
+    # the last record padded to the unit's limit, 65536 bytes. The layer
+    # holds the header before them, and the block after them, as a byte of
+    # the entry's data goes by.
+    exact = dict(memory=0, window=0, examined=0)
+    chars = [bytes([x]) for x in range(0x21, 0x7f) if x != ord("=")]
+    keys = (chars + [a + b for a in chars for b in chars])[:512]
+    records = b"".join(record(k, b"") for k in keys[:-1])
+    records += next(r for r in (record(keys[-1], b"v" * n) for n in range(65536)) if len(records + r) == 65536)
+    reach("tar", "pax_records", "most_records", records, DONE, **exact)
+    reach("tar", "layer", "most_records", pax(records) + ustar(size=1) + pad(b"a") + END, DONE, **exact)
+    reach("tar", "block", "header", ustar(), DONE, **exact)
+    reach("tar", "zero_block", "any", b"\0" * 512, DONE, **exact)
 
 
 
@@ -543,6 +634,22 @@ def tls13():
     rec("data_cut", u8(22) + u16(0x0303) + u16(10) + b"abc", err("TRUNCATED", 8))
     rec("header_cut", u8(22) + u16(0x0303), err("TRUNCATED", 3, "record_header"))
 
+    # Bounds. A ClientHello of 65536 bytes, the unit's limit, of 4-byte
+    # extensions of types it doesn't know: a 48-byte value each, held twice
+    # as the list is copied. offers_tls13 wants a supported_versions, of 7
+    # bytes, and 2 bytes are left, which go to the session id: an extension
+    # short of the bound, and a cipher suite, the bound giving the list room
+    # for one more. A record of a byte: its header's 5 bytes are held as the
+    # byte goes by.
+    exact = dict(memory=0, window=0, examined=0)
+    many = [ext(43, vec8(u16(0x0304)))] + [ext(0x100 + i, b"") for i in range(16370)]
+    d = hello(many, session=b"\x02" * 2, suites=vec16(u16(0x1301)))
+    assert len(d) == 65536
+    reach("tls13", "handshake_message", "most_extensions", d, DONE, memory=2 * 48 + 2 * 8, window=0, examined=0)
+    reach("tls13", "handshake", "most_extensions", d, DONE, memory=2 * 48 + 2 * 8, window=0, examined=0)
+    reach("tls13", "record_header", "any", u8(22) + u16(0x0303) + u16(1), DONE, **exact)
+    reach("tls13", "records", "one_byte", u8(23) + u16(0x0303) + vec16(b"x"), DONE, **exact)
+
 
 
 # --- email -----------------------------------------------------------------
@@ -629,6 +736,9 @@ def email():
                   "multipart_not_encoded")
     ct_error("param_twice", msg(b"Content-Type: text/plain; charset=a; Charset=b"), "CHECK", "one_each")
     ct_error("multipart_without_boundary", msg(MIME, b"Content-Type: multipart/mixed"), "CHECK", "has_boundary")
+    many = b"".join(b"; p%d=v" % i for i in range(65))
+    c("params_64", msg(b"Content-Type: text/plain" + many[:many.index(b"; p64")]), DONE)
+    ct_error("params_65", msg(b"Content-Type: text/plain" + many), "COUNT")
     ct_error("boundary_ends_in_space", msg(MIME, b"Content-Type: multipart/mixed; boundary=\"ab \""), "CHECK",
              "boundary_end")
     ct_error("boundary_71", msg(MIME, b"Content-Type: multipart/mixed; boundary=\"" + b"b" * 71 + b"\""), "COUNT")
@@ -681,6 +791,68 @@ def email():
     d = msg(MIME, b"Content-Type: multipart/mixed; boundary=b1",
             body=multipart(b"b1", [b"Content-Type: multipart/mixed; boundary=b2\r\n\r\n--b2\r\n\r\nx"]))
     c("inner_cut_by_outer", d, err("TRUNCATED", d.index(b"x\r\n--b1--") + 1))
+
+    # Bounds. A header of 65536 bytes, the unit's limit, with 512 fields,
+    # the most, a 48-byte value each, held twice as the list is copied, and
+    # a Content-Type of 64 parameters, the most, which the value keeps.
+    exact = dict(memory=0, window=0, examined=0)
+
+    def largest(*first):
+        """`first`, fields to make 512, the last folded to make 65536 bytes."""
+        fields = list(first) + [b"X%d: v" % i for i in range(511 - len(first))]
+        lines = b"".join(f + b"\r\n" for f in fields) + b"Z:\r\n"
+        left = 65536 - len(lines) - 2
+        folds = []
+        while left > 1000:
+            k = 1000 if left - 1000 >= 3 else left - 3
+            folds.append(b" " + b"a" * (k - 3) + b"\r\n")
+            left -= k
+        folds.append(b" " + b"a" * (left - 3) + b"\r\n")
+        return lines + b"".join(folds) + b"\r\n"
+
+    params = lambda n: b"".join(b"; p%d=v" % i for i in range(n))
+    nest_ct = lambda boundary: b"Content-Type: multipart/mixed; boundary=" + boundary + params(63)
+    text_ct = b"Content-Type: text/plain" + params(64)
+    reach("email", "message_header", "largest", largest(DATE, FROM, MIME, nest_ct(b"b")), DONE, **exact)
+    reach("email", "part_header", "largest", largest(text_ct), DONE, **exact)
+    reach("email", "open_delimiter", "largest", b"--b" + b" " * 251 + b"\r\n", DONE, ["boundary=b"], **exact)
+    reach("email", "delimiter", "largest", b"\r\n--b" + b" " * 249 + b"\r\n", DONE, ["boundary=b"], **exact)
+
+    # Multiparts in multiparts, as deep as they go, each part's header the
+    # largest, its boundary 70 bytes, the most, each starting with its own
+    # letter: what the headers keep is held, and at the innermost part's
+    # delimiter, 256 bytes with its padding, so are their bytes. Each search
+    # open looks at its bytes, the innermost part's search too, and the
+    # delimiter unit parses them: 9 times. Past the delimiter, each search
+    # finds its own but for the last byte, from the innermost out, each
+    # starting where the one before stopped: they hold all of it. The
+    # delimiter's last byte is a "\n", where none of theirs starts: a byte
+    # short. What comes after isn't a part's header: its first field's name,
+    # "--" and 69 bytes, has no ':' after it.
+    def nest(boundaries):
+        """The body, and the offset of the MISMATCH that ends it."""
+        body = b""
+        for d in range(1, 9):
+            body += b"--" + boundaries[d - 1] + b"\r\n" + largest(nest_ct(boundaries[d]) if d < 8 else text_ct)
+        delimiter = b"\r\n--" + boundaries[7]
+        body += b"x" + delimiter + b" " * (256 - len(delimiter) - 2) + b"\r\n"
+        after = len(body)
+        for d in range(6, -1, -1):
+            near = (b"\r\n--" + boundaries[d])[:-1]
+            body += (near[2:] if d == 6 else near[1:]) + (b"\r" if d > 0 else b"X")
+        return body, after + 2 + 69
+
+    boundaries = [bytes([ord("A") + d]) + b"b" * 69 for d in range(8)]
+    head = largest(DATE, FROM, MIME, nest_ct(boundaries[0]))
+    body, at = nest(boundaries)
+    reach("email", "message", "deepest", head + body, err("MISMATCH", len(head) + at, "part_header", "field"),
+          memory=0, window=1, examined=0)
+    # Without the message's header, the outermost boundary, a parameter, can
+    # be as long as a search's delimiter allows: 252 bytes.
+    outer = b"Z" * 252
+    body, at = nest([outer] + boundaries[1:])
+    reach("email", "multipart", "deepest", body, err("MISMATCH", at, "part_header", "field"),
+          ["boundary=" + outer.decode()], memory=0, window=1, examined=0)
 
 
 
@@ -788,6 +960,58 @@ def constructs():
     c("framed_word", "not_a_word", b"\x07\x05hel1o", err("REGION", 5, "word"))
     c("framed_word", "empty_word", b"\x07\x00", err("REGION", 2, "word"))
     c("framed_word", "over_limit", b"\x07\x14" + b"a" * 20, err("LIMIT", 2, "word"))
+    c("tree", "pass", b"v(v[v])[v]", DONE)
+    c("tree", "depth_7", b"v[v[v[v[v[v[v]]]]]]", err("DEPTH", 12, "tree", "node"))
+    c("chain", "pass", b"n+n-n", DONE)
+    c("chain", "depth_9", b"n+n-n+n-n+n-n+n-n", err("DEPTH", 16, "chain", "even"))
+    c("dropped", "pass", b"\x01\x02", DONE)
+    c("dropped", "not_small", b"\x0a\x02", err("CHECK", 1, "dropped", check="small"))
+
+    # Bounds. A unit's window counts a byte past its last, which one that
+    # ends on a fixed term never looks at: those are a byte short of it.
+    # flagged's bound counts both wide and narrow, which flags makes one or
+    # the other: a byte more short. listed's u8s, 63 of them, take 64 bytes
+    # rounded, both copies; the bound counts the most rounding can add, 7
+    # bytes, for each: under an element's 8 bytes, rounded, each.
+    exact = dict(memory=0, window=0, examined=0)
+    fixed = dict(memory=0, window=1, examined=0)
+
+    def r(start, name, data, expect=DONE, **short):
+        reach("constructs", start, name, data, expect, **short)
+
+    r("padded", "any", b"\x01\0\0\0\x02!" + b"\x03\0\0\0\x04?", **fixed)
+    r("ended", "byte_after", b"\x04123x", err("MISMATCH", 4, "ended"), **exact)   # end looks at it
+    r("flagged", "wide_extra", b"\x03\x00\x01ab", memory=0, window=2, examined=0)
+    r("absent", "present", b"\x01\x00\x02", **fixed)
+    r("pair", "longest", b"k" * 57 + b"=12345;", **exact)
+    r("framed", "longest", b"\x3f" + b"k" * 61 + b",r", **exact)
+    r("numbers", "any", num(1000000, 7, 0x35), **fixed)
+    r("crcs", "any", good, **fixed)
+    r("listed", "most", bytes([63]) + bytes(range(1, 64)), memory=2 * 8, window=0, examined=0)
+    r("csv", "longest", b"-123,456,789;", **fixed)
+    r("tail", "a", b"a;", **fixed)
+    r("words", "abc", b"abc;", **fixed)
+    r("method", "post", b"post ", **fixed)
+    r("nested", "any", b"\x00\x05abcd", **fixed)
+    r("as_error", "any", b"1234;", **fixed)
+    r("dropped", "any", b"\x01\x02", **fixed)
+    r("header", "any", b"\x01\x02", **exact)
+    r("semicolon", "any", b";", **exact)
+    r("word", "longest", b"a" * 16, **exact)
+    # The most nodes: 18 under the root's low, 3 bytes each, then a path
+    # through high as deep as calls go, 6, each node on it begun with "[",
+    # its value read but the last's: 24 nodes, 32 bytes each.
+    def tree(n):
+        lo = n // 2
+        hi = n - 1 - lo
+        return (b"v" + (b"(" + tree(lo) + b")" if lo else b"") + (b"[" + tree(hi) + b"]" if hi else b"")) if n else b""
+    r("tree", "most_begun", b"v(" + tree(18) + b")" + b"[v" * 4 + b"[", err("TRUNCATED", 64, "tree", "node"), **exact)
+    # evens and odds as deep as calls go, the last call past them: 4 evens,
+    # the first in the unit's value, 24 bytes each.
+    r("chain", "deepest", b"n+n-" * 4, err("DEPTH", 16, "chain", "even"), **fixed)
+    r("walk", "pass", b"\x01\x03abc\x02\x00xx;\x03\x00", **exact)
+    r("framed_word", "longest", b"\x07\x10" + b"a" * 16 + b"x", **exact)
+    r("rest", "any", b"x", **exact)
 
 
 # --- Writing ---------------------------------------------------------------
@@ -800,28 +1024,66 @@ def run():
         if not ONLY or name in ONLY:
             make()
     bad = 0
-    for fmt, start, name, data, expect, args in cases:
+    witnessed = {}
+    for fmt, start, name, data, expect, args, short in cases:
         d = ROOT / "tests/corpus" / fmt / start
         d.mkdir(parents=True, exist_ok=True)
         (d / f"{name}.in").write_bytes(data)
         if args:
             (d / f"{name}.args").write_text("".join(a + "\n" for a in args))
-        source = f"tests/corpus/{fmt}.lps" if (ROOT / f"tests/corpus/{fmt}.lps").exists() else f"formats/{fmt}.lps"
-        cmd = [str(LPC), "--run", "--split", source, start, *args, str(d / f"{name}.in")]
+        source = source_of(fmt)
+        mode = ["--run", "--split"] if short is None else ["--counts"]
+        cmd = [str(LPC), *mode, source, start, *args, str(d / f"{name}.in")]
         p = subprocess.run(cmd, cwd=ROOT, capture_output=True)
-        out = p.stdout.decode("latin-1")
-        last = out.rstrip("\n").split("\n")[-1] if out else ""
-        if p.returncode != 0 or last != expect:
+        out = p.stdout.decode("latin-1").rstrip("\n").split("\n") if p.stdout else [""]
+        problems = []
+        if short is None:
+            last = out[-1]
+        else:
+            last = out[-4] if len(out) >= 4 else ""
+            for line, what in zip(out[-3:], BOUNDS):
+                words = line.split()
+                if len(words) != 4 or words[0] != what:
+                    problems.append(f"no count of {what}")
+                    continue
+                count, bound = int(words[1]), int(words[3])
+                if count > bound:
+                    problems.append(f"{what} {count}, past its bound of {bound}")
+                elif what in short and bound - count > short[what]:
+                    problems.append(f"{what} {count}, {bound - count} short of {bound}: at most {short[what]}")
+                elif what in short:
+                    witnessed.setdefault((fmt, start), set()).add(what)
+        if p.returncode != 0 or last != expect or problems:
             bad += 1
             print(f"{fmt}/{start}/{name}: expected {expect!r}")
             print(f"    got {last!r} (exit {p.returncode})")
+            for problem in problems:
+                print("    " + problem)
             for line in p.stderr.decode("latin-1").splitlines()[:12]:
                 print("    " + line)
             (d / f"{name}.out").unlink(missing_ok=True)
             continue
         (d / f"{name}.out").write_bytes(p.stdout)
     print(f"{len(cases) - bad} of {len(cases)} cases as stated")
-    return bad == 0
+    return unwitnessed(witnessed) == 0 and bad == 0
+
+
+def source_of(fmt):
+    return f"tests/corpus/{fmt}.lps" if (ROOT / f"tests/corpus/{fmt}.lps").exists() else f"formats/{fmt}.lps"
+
+
+def unwitnessed(witnessed):
+    """The bounds of the formats made here that no witness reaches."""
+    missing = 0
+    for fmt in sorted({c[0] for c in cases}):
+        p = subprocess.run([str(LPC), "--report", source_of(fmt)], cwd=ROOT, capture_output=True, check=True)
+        for line in p.stdout.decode().splitlines():
+            start = line.split()[1].rstrip(":")
+            lacking = [what for what in BOUNDS if what not in witnessed.get((fmt, start), set())]
+            if lacking:
+                missing += 1
+                print(f"{fmt}/{start}: no witness reaches its {', '.join(lacking)}")
+    return missing
 
 
 FORMATS.update(http1=http1, json=json, msgpack=msgpack, pcap=pcap, tar=tar, tls13=tls13, email=email, constructs=constructs)

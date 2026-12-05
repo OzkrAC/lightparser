@@ -11,6 +11,13 @@
 # must be what CASE.out holds: the values, the data and signals, and the
 # error at the end if there is one, with its reason, offset and check.
 # CASE.args, if there is one, holds START's parameters, NAME=VALUE a line.
+# Every run, whole or of a prefix, must keep within the bounds lpc states for
+# START: --run checks that.
+#
+# A case named reach_*.in is a witness to START's bounds: it runs once, whole
+# (lpc --counts), and CASE.out holds how it ended and what it used against
+# each bound, "memory N of BOUND" and the rest. make.py says how near each
+# bound its witnesses come, and why.
 #
 # A case's name says what it tests, and an .out is checked by hand against
 # the specification the format follows, not just against lpc.
@@ -53,7 +60,10 @@ fail() {
 run_case() {
     format=$1 start=$2 input=$3
     args=${input%.in}.args
-    set -- --run --split "$format" "$start"
+    case ${input##*/} in
+        reach_*) set -- --counts "$format" "$start" ;;
+        *)       set -- --run --split "$format" "$start" ;;
+    esac
     if [ -f "$args" ]; then
         while IFS= read -r line || [ -n "$line" ]; do
             set -- "$@" "$line"

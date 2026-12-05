@@ -35,6 +35,7 @@ const MAX_HEADER = 2^16;     # a header section, in bytes
 const MAX_FIELDS = 512;
 const MAX_LINE   = 998;      # RFC 5322 §2.1.1, CRLF excluded
 const MAX_DEPTH  = 8;        # multiparts inside multiparts
+const MAX_PARAMS = 64;       # a Content-Type's parameters
 
 class ftext = [\x21-\x39\x3b-\x7e];              # a field name: printable ASCII but ':'
 class token = [!#$%&'*+\-.0-9A-Z^_`a-z{|}~];     # RFC 2045 §5.1: no space, control or tspecial
@@ -74,7 +75,7 @@ rule content_type = {
   "/";
   subtype: token{1,127};
   cfws;
-  params:  param*;
+  params:  param{0,MAX_PARAMS};          # STRICT: more is refused
   check one_each: iunique(params, attribute);
   let multipart = type ~= "multipart";
   check has_boundary: not multipart or any(params where attribute ~= "boundary");

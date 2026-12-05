@@ -131,6 +131,25 @@ unit as_error limit 16 = {
   let n = raw as dec{1,4};
 };
 
+# Records that hold others of their own type, which go behind pointers:
+# each is built where it goes, in the output area, as it starts. So a parse
+# that fails can hold more than one that doesn't: each node begun on its
+# way down, its subtree unfinished, has cost a byte or two.
+rule node = { v: u8; low: ("(" node ")")?; high: ("[" node "]")?; };
+unit tree limit 64 depth 6 = node;
+
+# Two records that hold each other: odd holds even behind a pointer, even
+# holds odd where it is.
+rule even = { n: u8; next: ("+" odd)?; };
+rule odd = { n: u8; next: ("-" even)?; };
+unit chain limit 64 depth 8 = even;
+
+# A record whose value is dropped: built aside, and given back after it.
+unit dropped limit 4 = {
+  skip({ a: u8; check small: a < 10; });
+  b: u8;
+};
+
 unit header limit 2 = { kind: u8; len: u8; };
 unit semicolon limit 1 = ";";
 unit word limit 16 = span([a-z]+);

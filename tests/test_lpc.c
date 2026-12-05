@@ -311,6 +311,68 @@ void test_check_every_memory_size(void) {
     lc_heap_free(lib);
 }
 
+/* The bounds' sum, weighted, to compare one lpc_bound's with another's. */
+static uint64_t bounds_sum(const lpc_program *program) {
+    uint64_t sum = 0;
+    for (uint32_t i = 0; i < program->decl_count; i++) {
+        const lpc_decl *d = program->decls[i];
+        sum += d->memory * 3 + d->window * 5 + d->room * 7 + d->examined * 11 + d->retained * 13 + d->skipped * 17;
+    }
+    return sum;
+}
+
+/* lpc_bound takes what it needs past the program's memory and gives it all
+ * back. At any size it gives the bounds it gives with plenty, or fails with
+ * "out of memory", whichever allocation it is. Its scratch and its
+ * summaries split what's left at a multiple of 8, so one more byte can
+ * leave one of them 7 short: near the least size it works with, it can
+ * work and fail again, but not 64 bytes below, and each size there is
+ * tried. */
+void test_bound_every_memory_size(void) {
+    uint8_t *lib;
+    size_t lib_length;
+    TEST_REQUIRE(read_format("formats/lib/utf8.lps", &lib, &lib_length));
+    for (size_t f = 0; f + 1 < FORMAT_COUNT; f++) {
+        uint8_t *text;
+        size_t length;
+        TEST_REQUIRE(read_format(formats[f], &text, &length));
+        lpc_error error;
+        lpc_program program;
+        size_t used;
+        TEST_REQUIRE(check_sized(text, length, lib, lib_length, name_of(formats[f]), BLOCK_SIZE, &program, &error,
+                                 &used) == CHECKED);
+        lpc_memory memory = { block, BLOCK_SIZE, used };
+        TEST_REQUIRE(lpc_bound(&program, &memory, &error));
+        TEST_ASSERT_EQ(memory.used, used);
+        uint64_t sum = bounds_sum(&program);
+
+        /* A size it works with, and none much below: by halving. */
+        size_t lo = 0, hi = BLOCK_SIZE - used;
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            memory = (lpc_memory){ block, used + mid, used };
+            if (lpc_bound(&program, &memory, &error)) hi = mid;
+            else lo = mid + 1;
+        }
+        size_t works = lo;
+        size_t step = works / 2048 + 1;
+        bool wrong = false;
+        for (size_t size = 0; size <= works + 64 && !wrong; size += (works - size > 256 ? step : 1)) {
+            memory = (lpc_memory){ block, used + size, used };
+            bool bounded = lpc_bound(&program, &memory, &error);
+            wrong = memory.used != used || (bounded ? bounds_sum(&program) != sum || size + 64 < works
+                                                    : error.message == NULL || !starts_with(error.message, "out of memory"));
+            TEST_ASSERT(!wrong);
+            if (wrong) {
+                _test_print_text(formats[f]);
+                _test_print_text(": wrong at that size\n");
+            }
+        }
+        lc_heap_free(text);
+    }
+    lc_heap_free(lib);
+}
+
 /* --- C types ------------------------------------------------------------------ */
 
 /* The text lpc_dump_layout should print for formats/http1.lps, from
@@ -625,14 +687,29 @@ static bool checked_format(const char *path, lpc_program *program) {
                CHECKED;
 }
 
-static uint8_t run_sized(const lpc_program *program, const lpc_decl *start, const lpc_arg *args, uint32_t arg_count,
-                         const uint8_t *input, size_t length, size_t memory_size, recorder *r, lpc_fault *fault,
-                         size_t *used) {
+static uint8_t run_counted(const lpc_program *program, const lpc_decl *start, const lpc_arg *args,
+                           uint32_t arg_count, const uint8_t *input, size_t length, bool ended, size_t memory_size,
+                           recorder *r, lpc_fault *fault, size_t *used, lpc_counts *counts) {
     lpc_memory memory;
     lpc_memory_init(&memory, block + BLOCK_SIZE / 2, memory_size);
     *r = (recorder){ .count = 0 };
     lpc_events events = { record_event, r };
-    uint8_t last = lpc_run(program, start, args, arg_count, input, length, true, &memory, &events, fault);
+    uint8_t last = lpc_run(program, start, args, arg_count, input, length, ended, &memory, &events, fault, counts);
+    if (used != NULL) {
+        *used = memory.used;
+    }
+    return last;
+}
+
+static uint8_t run_sized(const lpc_program *program, const lpc_decl *start, const lpc_arg *args, uint32_t arg_count,
+                         const uint8_t *input, size_t length, size_t memory_size, recorder *r, lpc_fault *fault,
+                         size_t *used) {
+    lpc_counts counts;
+    lpc_memory memory;
+    lpc_memory_init(&memory, block + BLOCK_SIZE / 2, memory_size);
+    *r = (recorder){ .count = 0 };
+    lpc_events events = { record_event, r };
+    uint8_t last = lpc_run(program, start, args, arg_count, input, length, true, &memory, &events, fault, &counts);
     if (used != NULL) {
         *used = memory.used;
     }
@@ -737,6 +814,66 @@ void test_run_every_memory_size(void) {
         TEST_ASSERT_EQ(run_sized(&program, start, NULL, 0, input, length, needed, &r, &fault, NULL), LPC_EV_DONE);
         lc_heap_free(input);
     }
+}
+
+/* A format checked, and bounded, into the first half of the block. */
+static bool bounded_format(const char *path, lpc_program *program) {
+    uint8_t *text, *lib;
+    size_t length, lib_length;
+    lpc_error error;
+    size_t used;
+    if (!read_format(path, &text, &length) || !read_format("formats/lib/utf8.lps", &lib, &lib_length) ||
+        check_sized(text, length, lib, lib_length, name_of(path), BLOCK_SIZE / 2, program, &error, &used) != CHECKED) {
+        return false;
+    }
+    lpc_memory memory = { block, BLOCK_SIZE / 2, used };
+    return lpc_bound(program, &memory, &error);
+}
+
+/* tests/http1.h's window is lpc's bound for the server, and its comment
+ * says what lpc bounds the values' memory at. */
+void test_bound_http1(void) {
+    lpc_program program;
+    TEST_REQUIRE(bounded_format("formats/http1.lps", &program));
+    const lpc_decl *server = decl_named(&program, "server");
+    TEST_REQUIRE_NOT_NULL(server);
+    TEST_ASSERT_EQ(server->room, (uint64_t)HTTP1_SERVER_WINDOW);
+    TEST_ASSERT_EQ(server->window, 2u * 16384);
+    TEST_ASSERT_EQ(server->memory, 14504u);
+    TEST_ASSERT_EQ(server->examined, 1u);
+}
+
+/* What lpc_run counts: the most memory and window in use, and the most
+ * times a byte was examined, up to where the run stopped. */
+void test_run_counts(void) {
+    lpc_program program;
+    TEST_REQUIRE(bounded_format("tests/corpus/constructs.lps", &program));
+    const lpc_decl *pair = decl_named(&program, "pair");
+    TEST_REQUIRE_NOT_NULL(pair);
+    static const char input[] = "ab=123;";
+    recorder r;
+    lpc_fault fault;
+    lpc_counts counts;
+    /* key and value, 16 and 8 bytes; every byte looked at; the key's
+     * bytes by the search for "=" too, and the value's by that for ";". */
+    TEST_ASSERT_EQ(run_counted(&program, pair, NULL, 0, (const uint8_t *)input, 7, true, BLOCK_SIZE / 2, &r, &fault,
+                               NULL, &counts), LPC_EV_DONE);
+    TEST_ASSERT_EQ(counts.memory, 24u);
+    TEST_ASSERT_EQ(counts.window, 7u);
+    TEST_ASSERT_EQ(counts.examined, 2u);
+    TEST_ASSERT(counts.memory <= pair->memory && counts.window <= pair->window && counts.examined <= pair->examined);
+    /* The first 5 bytes, not ended: the value's search has looked at them
+     * all and wants more, and the key's bytes are examined twice. */
+    TEST_ASSERT_EQ(run_counted(&program, pair, NULL, 0, (const uint8_t *)input, 5, false, BLOCK_SIZE / 2, &r, &fault,
+                               NULL, &counts), LPC_EV_NEED_INPUT);
+    TEST_ASSERT_EQ(counts.window, 6u);
+    TEST_ASSERT_EQ(counts.examined, 2u);
+    /* Nothing, ended: the search fails at once, having looked at nothing. */
+    TEST_ASSERT_EQ(run_counted(&program, pair, NULL, 0, (const uint8_t *)input, 0, true, BLOCK_SIZE / 2, &r, &fault,
+                               NULL, &counts), LPC_EV_ERROR);
+    TEST_ASSERT_EQ(counts.window, 0u);
+    TEST_ASSERT_EQ(counts.examined, 0u);
+    TEST_ASSERT_EQ(counts.memory, 24u);
 }
 
 /* Arguments must match the parameters, in number and type. */
@@ -1122,8 +1259,19 @@ void test_changed_sources(void) {
             }
             lpc_error error;
             lpc_program program;
+            size_t used;
             outcome result = check_sized(changed, n, lib, lib_length, name_of(formats[f]), BLOCK_SIZE,
-                                         &program, &error, NULL);
+                                         &program, &error, &used);
+            if (result == CHECKED) {
+                /* Bounds, or an error inside the file: past 2^56 bytes,
+                 * or an as lpc can't bound. */
+                lpc_memory memory = { block, BLOCK_SIZE, used };
+                if (!lpc_bound(&program, &memory, &error)) {
+                    TEST_ASSERT_NOT_NULL(error.message);
+                    TEST_ASSERT(error_inside(&error, n, lib_length));
+                    TEST_ASSERT(!starts_with(error.message, "internal") && !starts_with(error.message, "out of memory"));
+                }
+            }
             if (result == FAILED_PARSE) {
                 TEST_ASSERT_NOT_NULL(error.message);
                 TEST_ASSERT(error.pos.offset <= n);
@@ -1202,6 +1350,7 @@ int main(int argc, char **argv, char **envp) {
     TEST_RUN(test_allocate_until_full);
     TEST_RUN_TIMEOUT(test_every_memory_size, 120000);
     TEST_RUN_TIMEOUT(test_check_every_memory_size, 120000);
+    TEST_RUN_TIMEOUT(test_bound_every_memory_size, 120000);
     TEST_RUN(test_lex_punctuation);
     TEST_RUN(test_lex_adjacent);
     TEST_RUN(test_lex_numbers);
@@ -1220,6 +1369,8 @@ int main(int argc, char **argv, char **envp) {
     TEST_RUN(test_dispatch_follow);
     TEST_RUN(test_run_http1_values);
     TEST_RUN_TIMEOUT(test_run_every_memory_size, 120000);
+    TEST_RUN(test_bound_http1);
+    TEST_RUN(test_run_counts);
     TEST_RUN(test_run_arguments);
     return test_main();
 }

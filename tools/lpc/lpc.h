@@ -7,14 +7,16 @@
  * link it (docs/design.md, D10). It includes nothing but the compiler's
  * freestanding headers. Only main.c reads and writes files, through sys.h.
  *
- * What exists so far is ROADMAP 1.1 to 1.3. lpc_parse reads one file into
+ * What exists so far is ROADMAP 1.1 to 1.5. lpc_parse reads one file into
  * a tree, or stops at the first error. lpc_check resolves a program's
  * names, gives every term its kind and type and refuses what the language
  * does about names and types; lpc_layout lays out the C types its units
  * need; lpc_analyze checks that the grammar decides by the next token and
- * always makes progress, and builds the alternations' dispatches.
- * docs/language.md is the language they read; where the two disagree, the
- * reference decides.
+ * always makes progress, and builds the alternations' dispatches;
+ * lpc_bound bounds what each unit and protocol can use. lpc_run, the
+ * reference interpreter, runs a program over an input, and counts what it
+ * uses against those bounds. docs/language.md is the language they read;
+ * where the two disagree, the reference decides.
  */
 
 #ifndef LPC_H
@@ -468,6 +470,16 @@ struct lpc_decl {
     void            *lookup;     /* an enum's members, by name */
     lpc_decl       **deps;       /* the declarations it names */
     uint32_t         dep_count;
+
+    /* Set by lpc_bound, for a unit or protocol: what any input can make it
+     * use, counted as docs/vm.md's Memory says. */
+    uint64_t         memory;     /* value memory: the output area and the construction stack */
+    uint64_t         retained;   /* a unit's: what its value keeps once parsed */
+    uint64_t         skipped;    /* a unit's: the memory skip u can use, its value dropped */
+    uint64_t         pinned;     /* a unit's: the most bytes it consumes */
+    uint64_t         window;     /* the most window in use at once */
+    uint64_t         room;       /* the window to give: for a protocol, window and the largest unit again */
+    uint64_t         examined;   /* the most times one byte is examined */
 };
 
 /* A file: its declarations, in order. */
@@ -516,6 +528,7 @@ struct lpc_member {
     lpc_bytes   name;       /* the field's, the let's or the arm's tag */
     lpc_type   *type;       /* NULL for an arm with no value */
     bool        is_let;
+    struct lpc_item *item;  /* set by lpc_bound: the field or let it is */
 
     /* Set by lpc_layout. */
     bool        by_pointer; /* held by pointer, since it holds the type it's in */
@@ -598,6 +611,13 @@ bool lpc_layout(lpc_program *program, lpc_memory *memory, lpc_error *error);
  * first error in `error`. */
 bool lpc_analyze(lpc_program *program, lpc_memory *memory, lpc_error *error);
 
+/* Compute every unit's and protocol's bounds, after lpc_analyze: the most
+ * value memory and window any input can make it use, and the most times it
+ * examines one byte (docs/vm.md, Memory). What it needs to work them out
+ * it takes from `memory`, past what's used, and gives back. False with the
+ * first error: a bound past 2^56 bytes, or memory nothing bounds. */
+bool lpc_bound(lpc_program *program, lpc_memory *memory, lpc_error *error);
+
 /* --- The reference interpreter -------------------------------------------- */
 
 /* What a parse does, as lp_step reports it: lpc_run's events, and why one
@@ -658,6 +678,14 @@ typedef struct {
     void *context;
 } lpc_events;
 
+/* What a run used, counted as docs/vm.md's Memory says the engine uses it,
+ * for lpc_bound's bounds to be checked against. */
+typedef struct {
+    uint64_t memory;     /* the most value memory in use at once */
+    uint64_t window;     /* the most window in use at once */
+    uint64_t examined;   /* the most times one byte was examined */
+} lpc_counts;
+
 /* Run `start`, a unit or protocol of a program lpc_check, lpc_layout and
  * lpc_analyze accepted, over the `length` bytes at `input`, giving each
  * event to `events`: docs/language.md read directly, over the syntax tree.
@@ -668,11 +696,13 @@ typedef struct {
  * prefix of an input gives a prefix of its events. The values, and what the
  * events point to, are in `memory`. Returns the last event's kind: DONE,
  * ERROR, with *fault saying why, or NEED_INPUT; or 0 when the interpreter
- * itself failed, with fault->internal saying why. */
+ * itself failed, with fault->internal saying why. Unless `counts` is NULL,
+ * it says what the run used, the parse up to a failure included: the
+ * counting takes a byte of `memory` for each byte of input. */
 uint8_t lpc_run(const lpc_program *program, const lpc_decl *start,
                 const lpc_arg *args, uint32_t arg_count,
                 const uint8_t *input, size_t length, bool ended,
-                lpc_memory *memory, const lpc_events *events, lpc_fault *fault);
+                lpc_memory *memory, const lpc_events *events, lpc_fault *fault, lpc_counts *counts);
 
 /* --- Output ---------------------------------------------------------------- */
 

@@ -81,15 +81,19 @@ static void write_text(output *out, const char *text) {
     write_bytes(out, text, text_length(text));
 }
 
-static void write_u32(output *out, uint32_t value) {
-    char text[11];
-    int i = 10;
+static void write_u64(output *out, uint64_t value) {
+    char text[21];
+    int i = 20;
     text[i] = '\0';
     do {
         text[--i] = (char)('0' + value % 10);
         value /= 10;
     } while (value != 0);
     write_text(out, text + i);
+}
+
+static void write_u32(output *out, uint32_t value) {
+    write_u64(out, value);
 }
 
 static void sink_write(void *context, const uint8_t *bytes, size_t length) {
@@ -393,6 +397,7 @@ typedef struct {
     uint8_t         *text;
     size_t           used, size;
     bool             failed;
+    bool             outcome_only;   /* keep DONE, ERROR and NEED_INPUT, and drop the rest */
 } collector;
 
 static void collect_text(void *context, const uint8_t *bytes, size_t length) {
@@ -463,6 +468,10 @@ static void collect_error(collector *c, const lpc_fault *f) {
 static void collect_event(void *context, const lpc_event *event) {
     collector *c = context;
     if (c->failed) {
+        return;
+    }
+    if (c->outcome_only && event->kind != LPC_EV_DONE && event->kind != LPC_EV_ERROR &&
+        event->kind != LPC_EV_NEED_INPUT) {
         return;
     }
     if (event->kind == LPC_EV_DATA && c->count > 0) {
@@ -619,15 +628,57 @@ static bool parse_arg(const char *text, const lpc_param *p, lpc_arg *arg, lpc_me
 /* One run over the first `length` bytes of `input`. */
 static uint8_t run_once(const lpc_program *program, const lpc_decl *start, const lpc_arg *args, uint32_t arg_count,
                         const uint8_t *input, size_t length, size_t whole, bool ended, lpc_memory *memory,
-                        collector *c, lpc_fault *fault) {
-    *c = (collector){ .memory = memory, .input = input, .length = whole, .fault = fault };
+                        collector *c, lpc_fault *fault, lpc_counts *counts, bool outcome_only) {
+    *c = (collector){ .memory = memory, .input = input, .length = whole, .fault = fault, .outcome_only = outcome_only };
     lpc_events events = { collect_event, c };
-    uint8_t last = lpc_run(program, start, args, arg_count, input, length, ended, memory, &events, fault);
+    uint8_t last = lpc_run(program, start, args, arg_count, input, length, ended, memory, &events, fault, counts);
     if (c->failed) {
         fault->internal = "out of memory: lpc ran out of memory for the events";
         return 0;
     }
     return last;
+}
+
+/* Whether a run kept within lpc_bound's bounds, which hold for every input,
+ * and every prefix of one: a count past one is a fault of lpc's. */
+static bool within_bounds(const char *input_path, const lpc_decl *start, const lpc_counts *counts, size_t length) {
+    const char *what = NULL;
+    uint64_t count = 0, bound = 0;
+    if (counts->memory > start->memory) {
+        what = " bytes of memory, past lpc's bound of ", count = counts->memory, bound = start->memory;
+    } else if (counts->window > start->window) {
+        what = " bytes of window, past lpc's bound of ", count = counts->window, bound = start->window;
+    } else if (counts->examined > start->examined) {
+        what = " examinations of a byte, past lpc's bound of ", count = counts->examined, bound = start->examined;
+    }
+    if (what == NULL) return true;
+    write_text(&out_stderr, "lpc: ");
+    write_text(&out_stderr, input_path);
+    write_text(&out_stderr, ": over its first ");
+    write_u64(&out_stderr, length);
+    write_text(&out_stderr, " bytes, the run used ");
+    write_u64(&out_stderr, count);
+    write_text(&out_stderr, what);
+    write_u64(&out_stderr, bound);
+    write_text(&out_stderr, "\n");
+    return false;
+}
+
+/* "memory N of BOUND" and the rest: what a run used, against the bounds. */
+static void write_counts(output *out, const lpc_decl *start, const lpc_counts *counts) {
+    write_text(out, "memory ");
+    write_u64(out, counts->memory);
+    write_text(out, " of ");
+    write_u64(out, start->memory);
+    write_text(out, "\nwindow ");
+    write_u64(out, counts->window);
+    write_text(out, " of ");
+    write_u64(out, start->window);
+    write_text(out, "\nexamined ");
+    write_u64(out, counts->examined);
+    write_text(out, " of ");
+    write_u64(out, start->examined);
+    write_text(out, "\n");
 }
 
 /* The input --run reads: held, as files[] holds the sources, until lpc
@@ -637,7 +688,7 @@ static uint8_t run_once(const lpc_program *program, const lpc_decl *start, const
 static const uint8_t *volatile run_input;
 
 static int run_main(const lpc_program *program, const char *start_name, char **params, int param_count,
-                    const char *input_path, bool split, lpc_memory *memory) {
+                    const char *input_path, bool split, bool counted, lpc_memory *memory) {
     const lpc_decl *start = NULL;
     for (uint32_t i = 0; i < program->decl_count; i++) {
         const lpc_decl *d = program->decls[i];
@@ -687,8 +738,13 @@ static int run_main(const lpc_program *program, const char *start_name, char **p
 
     collector all;
     lpc_fault fault;
-    if (run_once(program, start, args, arg_count, input, length, length, true, memory, &all, &fault) == 0) {
+    lpc_counts counts;
+    if (run_once(program, start, args, arg_count, input, length, length, true, memory, &all, &fault, &counts,
+                 counted) == 0) {
         say(input_path, fault.internal, NULL);
+        return 1;
+    }
+    if (!within_bounds(input_path, start, &counts, length)) {
         return 1;
     }
     if (split) {
@@ -699,8 +755,13 @@ static int run_main(const lpc_program *program, const char *start_name, char **p
         for (size_t k = 0; k <= length; k += (k + 64 >= length ? 1 : step)) {
             collector part;
             lpc_fault part_fault;
-            if (run_once(program, start, args, arg_count, input, k, length, false, memory, &part, &part_fault) == 0) {
+            lpc_counts part_counts;
+            if (run_once(program, start, args, arg_count, input, k, length, false, memory, &part, &part_fault,
+                         &part_counts, false) == 0) {
                 say(input_path, part_fault.internal, NULL);
+                return 1;
+            }
+            if (!within_bounds(input_path, start, &part_counts, k)) {
                 return 1;
             }
             if (!is_prefix(&part, &all)) {
@@ -718,22 +779,56 @@ static int run_main(const lpc_program *program, const char *start_name, char **p
         }
     }
     write_events(&out_stdout, &all);
+    if (counted) {
+        write_counts(&out_stdout, start, &counts);
+    }
     return 0;
 }
 
+/* The report: each unit's and protocol's bounds, as the generated header
+ * will have them (docs/vm.md, Memory). */
+static void write_report(output *out, const lpc_program *program) {
+    for (uint32_t i = 0; i < program->decl_count; i++) {
+        const lpc_decl *d = program->decls[i];
+        if (d->kind != LPC_D_UNIT && d->kind != LPC_D_PROTOCOL) continue;
+        if (d->term == NULL && d->body == NULL) continue;
+        write_text(out, d->kind == LPC_D_UNIT ? "unit " : "protocol ");
+        write_bytes(out, d->name.data, d->name.length);
+        write_text(out, ": memory ");
+        write_u64(out, d->memory);
+        write_text(out, ", window ");
+        write_u64(out, d->window);
+        if (d->kind == LPC_D_PROTOCOL) {
+            write_text(out, ", with room ");
+            write_u64(out, d->room);
+        }
+        write_text(out, ", examined ");
+        write_u64(out, d->examined);
+        write_text(out, "\n");
+    }
+}
+
 static const char usage[] =
-    "usage: lpc [--tree | --types] FORMAT.lps...\n"
+    "usage: lpc [--tree | --types | --report] FORMAT.lps...\n"
     "       lpc --run [--split] FORMAT.lps START [NAME=VALUE...] INPUT\n"
+    "       lpc --counts FORMAT.lps START [NAME=VALUE...] INPUT\n"
     "\n"
     "Reads each format, and the files it imports, checks its names and types,\n"
-    "lays out its values in C and checks its grammar. Stops at the first error.\n"
+    "lays out its values in C, checks its grammar and computes its bounds.\n"
+    "Stops at the first error.\n"
     "  --tree    print each format's syntax tree, and check nothing\n"
     "  --types   print the C layout of each format's values\n"
+    "  --report  print each unit's and protocol's bounds: the most memory and\n"
+    "            window any input can make it use, and the most times it\n"
+    "            examines a byte\n"
     "  --run     run START, a unit or protocol, over the file INPUT with the\n"
     "            reference interpreter, and print its events; NAME=VALUE gives\n"
-    "            each of START's parameters\n"
+    "            each of START's parameters. A run that uses more than the\n"
+    "            bounds is a fault of lpc's\n"
     "  --split   with --run, check that every prefix of INPUT gives a prefix of\n"
-    "            the events\n"
+    "            the events, and keeps within the bounds\n"
+    "  --counts  run START as --run does, and print how it ended and what it\n"
+    "            used, against the bounds\n"
     "  --help    print this\n";
 
 /* A format's C prefix: its file's name without the directory and .lps. */
@@ -749,15 +844,19 @@ static lpc_bytes format_name(const char *path) {
 }
 
 int lpc_main(int argc, char **argv) {
-    bool tree = false, types = false, run = false, split = false;
+    bool tree = false, types = false, report_bounds = false, run = false, split = false, counted = false;
     int first = 1;
     while (first < argc && argv[first][0] == '-') {
         if (same_text(argv[first], "--tree")) {
             tree = true;
         } else if (same_text(argv[first], "--types")) {
             types = true;
+        } else if (same_text(argv[first], "--report")) {
+            report_bounds = true;
         } else if (same_text(argv[first], "--run")) {
             run = true;
+        } else if (same_text(argv[first], "--counts")) {
+            run = counted = true;
         } else if (same_text(argv[first], "--split")) {
             split = true;
         } else if (same_text(argv[first], "--help")) {
@@ -775,13 +874,15 @@ int lpc_main(int argc, char **argv) {
         }
         first++;
     }
-    if (first == argc || tree + types + run > 1 || (split && !run) || (run && argc - first < 3)) {
-        if (tree + types + run > 1) {
-            say(NULL, "--tree, --types and --run: one of them", NULL);
-        } else if (split && !run) {
+    if (first == argc || tree + types + report_bounds + run > 1 || (split && (!run || counted)) ||
+        (run && argc - first < 3)) {
+        if (tree + types + report_bounds + run > 1) {
+            say(NULL, "--tree, --types, --report and --run or --counts: one of them", NULL);
+        } else if (split && (!run || counted)) {
             say(NULL, "--split goes with --run", NULL);
         } else if (run && argc - first < 3) {
-            say(NULL, "--run needs a format, a unit or protocol, and an input", NULL);
+            say(NULL, counted ? "--counts needs a format, a unit or protocol, and an input"
+                              : "--run needs a format, a unit or protocol, and an input", NULL);
         }
         write_text(&out_stderr, usage);
         flush(&out_stderr);
@@ -821,7 +922,7 @@ int lpc_main(int argc, char **argv) {
         lpc_program program = { .root = files[index].tree, .name = format_name(files[index].path) };
         lpc_error error;
         if (!lpc_check(&program, &memory, &error) || !lpc_layout(&program, &memory, &error) ||
-            !lpc_analyze(&program, &memory, &error)) {
+            !lpc_analyze(&program, &memory, &error) || !lpc_bound(&program, &memory, &error)) {
             report(&error, NULL);
             status = 1;
             break;
@@ -829,9 +930,12 @@ int lpc_main(int argc, char **argv) {
         if (types) {
             lpc_dump_layout(&program, &sink);
         }
+        if (report_bounds) {
+            write_report(&out_stdout, &program);
+        }
         if (run) {
             status = run_main(&program, argv[first + 1], argv + first + 2, argc - first - 3, argv[argc - 1], split,
-                              &memory);
+                              counted, &memory);
         }
     }
     flush(&out_stdout);

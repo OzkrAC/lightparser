@@ -147,7 +147,9 @@ Then try lpc on a format:
 build/lpc/lpc formats/http1.lps            # check it: silent when it's fine
 build/lpc/lpc --types formats/http1.lps    # the C types of its values
 build/lpc/lpc --tree formats/http1.lps     # the syntax tree
-build/lpc/lpc --run formats/json.lps document in.json   # parse a file, print the events
+build/lpc/lpc --report formats/http1.lps   # the bounds of each unit and protocol
+build/lpc/lpc --run formats/json.lps document in.json      # parse a file, print the events
+build/lpc/lpc --counts formats/json.lps document in.json   # how it ended, and what it used
 ```
 
 The `hosted` mode builds with the C library under AddressSanitizer and
