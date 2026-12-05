@@ -1,12 +1,12 @@
 #!/bin/sh
-# lightparser — header and example check
+# lightsift — header and example check
 #
 # Compiles, with each compiler given:
 #   - each public header under include/ alone, as the one #include of a
 #     translation unit of its own, so a header that uses something it does
 #     not include fails;
-#   - each generated header in tests/ (*.h), written by hand until lpc
-#     writes them, after lightparser's;
+#   - each generated header in tests/ (*.h), written by hand until lsc
+#     writes them, after lightsift's;
 #   - each example (examples/*.c), when the tree has them, which compiles
 #     but doesn't link yet, since nothing implements the API.
 #
@@ -15,7 +15,7 @@
 #   - as C23 (-std=c2x on compilers older than GCC 14) with -Wpedantic;
 #   - as C17 without -Wpedantic, with a compiler that takes C23's
 #     [[attribute]] syntax in C17 as an extension, as GCC 14 and clang do.
-#     lightc's headers and lightparser's use that syntax, so GCC 13 gets only
+#     lightc's headers and lightsift's use that syntax, so GCC 13 gets only
 #     the C23 compile, and the script says so.
 #
 # lightc is found as configure finds it: LIGHTC=, then the submodule
@@ -84,7 +84,7 @@ for cc in "$@"; do
     done
     for header in $generated; do
         unit="$work/$(echo "$header" | tr / _).c"
-        printf '#include <lightparser/lightparser.h>\n#include "%s"\n' "${header#tests/}" > "$unit"
+        printf '#include <lightsift/lightsift.h>\n#include "%s"\n' "${header#tests/}" > "$unit"
         units="$units $unit"
     done
     units="$units $examples"

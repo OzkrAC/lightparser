@@ -15,8 +15,8 @@ concurrency:
 jobs:
   # Every build mode on both arches, against the pinned lightc, which
   # configure builds in the same mode: configure, build, then ninja test.
-  # In the freestanding modes that runs tests/test_lpc.c on lightc's
-  # test.h and lpc's cases (tests/lpc/run.sh); in hosted mode, lpc's cases
+  # In the freestanding modes that runs tests/test_lsc.c on lightc's
+  # test.h and lsc's cases (tests/lsc/run.sh); in hosted mode, lsc's cases
   # and tests/hosted.c under AddressSanitizer and UndefinedBehaviorSanitizer.
   # hosted also runs with clang, which the fuzzers will need for libFuzzer.
   # CFLAGS=-Werror makes every warning fail the cell.
@@ -38,7 +38,7 @@ jobs:
       CFLAGS: -Werror
       # GCC 14's AddressSanitizer on aarch64 spends nearly all its time
       # allocating fake stacks, which catch a local used after its function
-      # returned: lpc --run --split over the slowest corpus input took more
+      # returned: lsc --run --split over the slowest corpus input took more
       # than 90 s there, against 2.8 s without them, and the cell ran out of
       # time. Only that cell goes without them; the other hosted cells keep
       # the check.
@@ -52,7 +52,7 @@ jobs:
       - name: Install the toolchain
         run: |
           echo 'Acquire::Retries "3"; Acquire::http::Timeout "30"; Acquire::https::Timeout "30";' |
-            sudo tee /etc/apt/apt.conf.d/80-lightparser-ci > /dev/null
+            sudo tee /etc/apt/apt.conf.d/80-lightsift-ci > /dev/null
           sudo apt-get update
           sudo apt-get install -y ninja-build ${{ matrix.cc }}
       - name: Configure
@@ -86,7 +86,7 @@ jobs:
       - name: Install the compilers
         run: |
           echo 'Acquire::Retries "3"; Acquire::http::Timeout "30"; Acquire::https::Timeout "30";' |
-            sudo tee /etc/apt/apt.conf.d/80-lightparser-ci > /dev/null
+            sudo tee /etc/apt/apt.conf.d/80-lightsift-ci > /dev/null
           sudo apt-get update
           sudo apt-get install -y ${{ matrix.packages }}
       - name: Check

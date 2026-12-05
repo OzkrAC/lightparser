@@ -1,28 +1,28 @@
 /*
- * What lpc would write for formats/http1.lps.
+ * What lsc would write for formats/http1.lss.
  *
- * Written by hand until lpc writes headers (ROADMAP 2.1). Every name, type
+ * Written by hand until lsc writes headers (ROADMAP 2.1). Every name, type
  * and offset follows docs/language.md's rules for the generated header, and
- * tests/test_lpc.c checks that lpc lays out the same types, and that the
- * window is lpc's bound (lpc --report). The memory and the layout id are
- * illustrative: lpc bounds the values' memory, 14504 bytes here, and the
+ * tests/test_lsc.c checks that lsc lays out the same types, and that the
+ * window is lsc's bound (lsc --report). The memory and the layout id are
+ * illustrative: lsc bounds the values' memory, 14504 bytes here, and the
  * engine's stacks come with the engine.
  */
-#ifndef HTTP1_LPS_H
-#define HTTP1_LPS_H
+#ifndef HTTP1_LSS_H
+#define HTTP1_LSS_H
 
-#include <lightparser/lightparser.h>
+#include <lightsift/lightsift.h>
 #include <stddef.h>
 
-/* Passed to lp_format_load, which refuses a compiled format built from
+/* Passed to ls_format_load, which refuses a compiled format built from
  * another version of these types. */
 #define HTTP1_LAYOUT_ID 0x8d2f4c61a07be913ull
 
-/* The compiled format, defined in http1.lpf.c. */
-extern const uint8_t http1_lpf[];
-extern const size_t  http1_lpf_size;
+/* The compiled format, defined in http1.lsf.c. */
+extern const uint8_t http1_lsf[];
+extern const size_t  http1_lsf_size;
 
-/* The units, protocols, signals and checks, as lp_event and lp_error give them. */
+/* The units, protocols, signals and checks, as ls_event and ls_error give them. */
 enum {
     HTTP1_UNIT_REQUEST_HEAD    = 0,
     HTTP1_UNIT_CHUNK_LINE      = 1,
@@ -51,9 +51,9 @@ enum {
 
 /* rule field_line */
 typedef struct {
-    lp_bytes name;    /* tchar only */
-    lp_bytes raw;     /* the value as sent, with its whitespace */
-    lp_bytes value;   /* let: raw without whitespace at either end */
+    ls_bytes name;    /* tchar only */
+    ls_bytes raw;     /* the value as sent, with its whitespace */
+    ls_bytes value;   /* let: raw without whitespace at either end */
 } http1_field_line;
 
 typedef struct {
@@ -64,8 +64,8 @@ typedef struct {
 
 /* unit request_head */
 typedef struct {
-    lp_bytes              method;
-    lp_bytes              target;          /* vchar only: no control bytes */
+    ls_bytes              method;
+    ls_bytes              target;          /* vchar only: no control bytes */
     uint64_t              minor;           /* 0 or 1 */
     http1_field_line_list fields;
     uint64_t              te_count;        /* let */
@@ -77,10 +77,10 @@ typedef struct {
 
 /* rule chunk_ext */
 typedef struct {
-    lp_bytes name;
+    ls_bytes name;
     bool     has_value;
     uint8_t  _pad0[7];
-    lp_bytes value;
+    ls_bytes value;
 } http1_chunk_ext;
 
 typedef struct {
@@ -101,7 +101,7 @@ typedef struct {
 } http1_trailer_section;
 
 /* The layout the compiled format was built for, on x86_64 and aarch64 alike. */
-_Static_assert(sizeof(lp_bytes) == 16, "lp_bytes");
+_Static_assert(sizeof(ls_bytes) == 16, "ls_bytes");
 _Static_assert(sizeof(http1_field_line) == 48, "http1_field_line");
 _Static_assert(sizeof(http1_field_line_list) == 16, "http1_field_line_list");
 _Static_assert(offsetof(http1_request_head, target) == 16, "http1_request_head.target");
@@ -117,4 +117,4 @@ _Static_assert(sizeof(http1_chunk_ext) == 40, "http1_chunk_ext");
 _Static_assert(sizeof(http1_chunk_line) == 24, "http1_chunk_line");
 _Static_assert(sizeof(http1_trailer_section) == 16, "http1_trailer_section");
 
-#endif /* HTTP1_LPS_H */
+#endif /* HTTP1_LSS_H */

@@ -1,6 +1,0 @@
-tests/lpc/errors/check_duplicate_check.lps:3:19: error: a second check named small in this format
-  rule s = { b: u8; check small: b < 9; };
-                    ^~~~~
-tests/lpc/errors/check_duplicate_check.lps:2:19: note: the first is here
-  rule r = { a: u8; check small: a < 9; };
-                    ^~~~~

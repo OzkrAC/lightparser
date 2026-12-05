@@ -1,6 +1,0 @@
-tests/lpc/errors/grammar_stream_follow.lps:3:30: error: a repetition's element and what follows it can both start with 'a': the element through [a-z], and what protocol p parses after unit u, which can start with any byte: a unit read from the stream must end without looking past its last byte
-  unit u limit 9 = { "a"; [a-z]*; };
-                               ^
-tests/lpc/errors/grammar_stream_follow.lps:4:14: note: the protocol parses it from the stream here
-  protocol p { let x = u; }
-               ^

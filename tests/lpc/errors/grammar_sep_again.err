@@ -1,6 +1,0 @@
-tests/lpc/errors/grammar_sep_again.lps:3:12: error: a list's separator and what follows the list can both start with ',': the separator through ",", and what follows through ","
-  rule r = { sep([a-z], ","); ","; };
-             ^
-tests/lpc/errors/grammar_sep_again.lps:3:29: note: what follows can start with it here
-  rule r = { sep([a-z], ","); ","; };
-                              ^

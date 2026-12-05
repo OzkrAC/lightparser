@@ -1,6 +1,0 @@
-tests/lpc/errors/check_alt_types.lps:2:19: error: alternatives of two types, a u8 and a u16: tell them apart with a choice
-  rule r = "a" u8 | "b" u16be;
-                    ^
-tests/lpc/errors/check_alt_types.lps:2:10: note: the other is here
-  rule r = "a" u8 | "b" u16be;
-           ^

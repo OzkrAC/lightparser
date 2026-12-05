@@ -1,3 +1,0 @@
-# expect: 3:15: u is a unit: a protocol or lp_parse parses units, and a term names a rule or a class
-unit u limit 1 = "x";
-rule r = { a: u; };

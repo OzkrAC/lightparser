@@ -1,5 +1,5 @@
 #!/bin/sh
-# lightparser — configure script
+# lightsift — configure script
 # Generates build.ninja for the selected build mode.
 #
 # Usage:
@@ -13,26 +13,26 @@
 #   ./configure clean        — remove build artifacts, the submodule's too
 #
 # Then, in the tree root:
-#   ninja                    — build lpc and its suite, and compile the
+#   ninja                    — build lsc and its suite, and compile the
 #                              header, and the examples when the tree has them
-#   ninja test               — run tests/test_lpc.c, tests/lpc/run.sh and
+#   ninja test               — run tests/test_lsc.c, tests/lsc/run.sh and
 #                              tests/corpus/run.sh, and in hosted mode
 #                              tests/hosted.c
 #
 # The modes are lightc's, plus hosted. debug, release, tiny and ubsan build
 # freestanding programs on lightc, as lightc builds its own. hosted builds
 # with the C library instead, so that the code that calls nothing in
-# liblightc.a — the core, and lpc but its main — can run under the
+# liblightc.a — the core, and lsc but its main — can run under the
 # sanitizers before lightc has a hosted lane of its own (docs/design.md,
-# Where it lives). There lpc's main runs on tools/lpc/sys_hosted.c.
+# Where it lives). There lsc's main runs on tools/lsc/sys_hosted.c.
 #
 # lightc is found in this order, as lightbox finds it:
 #   1. LIGHTC=/path   in the environment
 #   2. lightc/        the pinned git submodule (git submodule update --init)
 #   3. ../lightc/     a sibling checkout
 # Only the submodule is configured and built from here, in the same mode as
-# lightparser, so that both agree on NDEBUG and what follows from it. A
-# LIGHTC= or sibling tree is someone else's working copy: lightparser links
+# lightsift, so that both agree on NDEBUG and what follows from it. A
+# LIGHTC= or sibling tree is someone else's working copy: lightsift links
 # its build/liblightc.a, and stops with a hint if there is none.
 #
 # Environment (an empty value counts as unset):
@@ -126,7 +126,7 @@ LIGHTC_MINOR=${LIGHTC_MINOR%%.*}
 # and 0.2 the first with what the examples use, such as lc_format_length.
 # 0.2.0 is 0.2.0-rc3 unchanged, without them. The submodule pins 0.2.1.
 if [ $((LIGHTC_MAJOR * 10000 + LIGHTC_MINOR * 100 + LIGHTC_PATCH)) -lt 201 ]; then
-    echo "$LIGHTC is lightc $LIGHTC_VERSION; lightparser needs 0.2.1 or newer"
+    echo "$LIGHTC is lightc $LIGHTC_VERSION; lightsift needs 0.2.1 or newer"
     exit 1
 fi
 
@@ -175,7 +175,7 @@ PROTECT="-fstack-protector-strong"
 # lightc's linker script and the flags of lightc.pc's libs_nopie: a GNU
 # build ID, which the script keeps, and --gc-sections, which keeps only
 # what the program reaches. lightc's next release makes a static PIE the
-# default; lightparser follows when it pins that release.
+# default; lightsift follows when it pins that release.
 FREESTANDING="-ffreestanding $PROTECT -fno-math-errno -ffp-contract=off${ARCH_FLAGS:+ ${ARCH_FLAGS}}"
 LINK_LIGHTC="-static -no-pie -nostdlib -nostartfiles -nodefaultlibs -Wl,--build-id=sha1 -Wl,--gc-sections"
 LDSCRIPT="lightc.ld"
@@ -239,8 +239,8 @@ fi
 # --- lightc's library ---
 
 # The submodule is configured here, in this mode, with this compiler, and
-# ninja builds its library as a step of lightparser's build. lightc gets
-# none of lightparser's CFLAGS and LDFLAGS.
+# ninja builds its library as a step of lightsift's build. lightc gets
+# none of lightsift's CFLAGS and LDFLAGS.
 LIGHTC_EDGES=""
 if [ "$HOSTED" -eq 0 ]; then
     if [ "$LIGHTC_KIND" = submodule ]; then
@@ -261,7 +261,7 @@ build always: phony
 "
     elif [ ! -f "$LIGHTC_LIB" ]; then
         echo "$LIGHTC_LIB does not exist."
-        echo "  $LIGHTC is not lightparser's own submodule, so lightparser won't configure or build it."
+        echo "  $LIGHTC is not lightsift's own submodule, so lightsift won't configure or build it."
         echo "  Build it yourself:   (cd $LIGHTC && ./configure $MODE && ninja build/liblightc.a)"
         echo "  or use the pinned copy:   git submodule update --init"
         exit 1
@@ -270,55 +270,55 @@ fi
 
 # --- What gets built ---
 
-# lpc's library: everything but its main and its system layer. It calls
+# lsc's library: everything but its main and its system layer. It calls
 # nothing in liblightc.a, so every mode builds it the same way.
-LPC_LIB="lex parse dump check layout analyze bounds run"
-LPC_OBJS=""
-for f in $LPC_LIB main; do
-    LPC_OBJS="$LPC_OBJS \$builddir/lpc/$f.o"
+LSC_LIB="lex parse dump check layout analyze bounds run"
+LSC_OBJS=""
+for f in $LSC_LIB main; do
+    LSC_OBJS="$LSC_OBJS \$builddir/lsc/$f.o"
 done
 
 BUILDS=""
-for f in $LPC_LIB main; do
-    BUILDS="${BUILDS}build \$builddir/lpc/$f.o: cc tools/lpc/$f.c
+for f in $LSC_LIB main; do
+    BUILDS="${BUILDS}build \$builddir/lsc/$f.o: cc tools/lsc/$f.c
 "
 done
 
 if [ "$HOSTED" -eq 1 ]; then
-    # lpc on the C library, the header beside libc's, and tests/hosted.c.
-    BUILDS="${BUILDS}build \$builddir/lpc/sys_hosted.o: cc tools/lpc/sys_hosted.c
-build \$builddir/lpc/lpc: link$LPC_OBJS \$builddir/lpc/sys_hosted.o
+    # lsc on the C library, the header beside libc's, and tests/hosted.c.
+    BUILDS="${BUILDS}build \$builddir/lsc/sys_hosted.o: cc tools/lsc/sys_hosted.c
+build \$builddir/lsc/lsc: link$LSC_OBJS \$builddir/lsc/sys_hosted.o
 build \$builddir/hosted.o: cc tests/hosted.c
 build \$builddir/hosted: link \$builddir/hosted.o
 build test-hosted: run \$builddir/hosted
 "
-    TARGETS="\$builddir/lpc/lpc \$builddir/header.o \$builddir/hosted"
-    TESTS="test-hosted test-lpc-cases test-corpus"
+    TARGETS="\$builddir/lsc/lsc \$builddir/header.o \$builddir/hosted"
+    TESTS="test-hosted test-lsc-cases test-corpus"
 else
-    # lpc on lightc; its suite on lightc's tests/test.h; the examples, when
+    # lsc on lightc; its suite on lightc's tests/test.h; the examples, when
     # the tree has them, which compile but don't link yet: nothing
     # implements the API.
     LIB_OBJS=""
-    for f in $LPC_LIB; do
-        LIB_OBJS="$LIB_OBJS \$builddir/lpc/$f.o"
+    for f in $LSC_LIB; do
+        LIB_OBJS="$LIB_OBJS \$builddir/lsc/$f.o"
     done
-    BUILDS="${BUILDS}build \$builddir/lpc/sys_lightc.o: cc tools/lpc/sys_lightc.c
-build \$builddir/lpc/lpc: link$LPC_OBJS \$builddir/lpc/sys_lightc.o | $LIGHTC_LIB
+    BUILDS="${BUILDS}build \$builddir/lsc/sys_lightc.o: cc tools/lsc/sys_lightc.c
+build \$builddir/lsc/lsc: link$LSC_OBJS \$builddir/lsc/sys_lightc.o | $LIGHTC_LIB
   libs = $LIGHTC_LIB
-build \$builddir/test_lpc.o: cc tests/test_lpc.c
-  cflags = \$cflags -I$LIGHTC/tests -Itools/lpc
-build \$builddir/test_lpc: link \$builddir/test_lpc.o$LIB_OBJS | $LIGHTC_LIB
+build \$builddir/test_lsc.o: cc tests/test_lsc.c
+  cflags = \$cflags -I$LIGHTC/tests -Itools/lsc
+build \$builddir/test_lsc: link \$builddir/test_lsc.o$LIB_OBJS | $LIGHTC_LIB
   libs = $LIGHTC_LIB
-build test-lpc-unit: run \$builddir/test_lpc
+build test-lsc-unit: run \$builddir/test_lsc
 "
-    TARGETS="\$builddir/lpc/lpc \$builddir/test_lpc \$builddir/header.o"
+    TARGETS="\$builddir/lsc/lsc \$builddir/test_lsc \$builddir/header.o"
     for f in examples/*.c; do
         [ -f "$f" ] || continue
         BUILDS="${BUILDS}build \$builddir/${f%.c}.o: cc $f
 "
         TARGETS="$TARGETS \$builddir/${f%.c}.o"
     done
-    TESTS="test-lpc-unit test-lpc-cases test-corpus"
+    TESTS="test-lsc-unit test-lsc-cases test-corpus"
 fi
 
 # --- Generate build.ninja ---
@@ -346,22 +346,22 @@ rule run
   command = \$in
   description = RUN \$in
 
-# The cases of tests/lpc/: every format, the trees of tests/lpc/parse/ and
-# the errors of tests/lpc/errors/.
-rule lpc_cases
-  command = sh tests/lpc/run.sh \$builddir/lpc/lpc
-  description = TEST tests/lpc
+# The cases of tests/lsc/: every format, the trees of tests/lsc/parse/ and
+# the errors of tests/lsc/errors/.
+rule lsc_cases
+  command = sh tests/lsc/run.sh \$builddir/lsc/lsc
+  description = TEST tests/lsc
 
-# The format corpora of tests/corpus/, run whole and split by lpc's reference
+# The format corpora of tests/corpus/, run whole and split by lsc's reference
 # interpreter.
 rule corpus
-  command = sh tests/corpus/run.sh \$builddir/lpc/lpc
+  command = sh tests/corpus/run.sh \$builddir/lsc/lsc
   description = TEST tests/corpus
 
 build \$builddir/header.o: cc tests/header.c
 $BUILDS$LIGHTC_EDGES
-build test-lpc-cases: lpc_cases | \$builddir/lpc/lpc tests/lpc/run.sh
-build test-corpus: corpus | \$builddir/lpc/lpc tests/corpus/run.sh
+build test-lsc-cases: lsc_cases | \$builddir/lsc/lsc tests/lsc/run.sh
+build test-corpus: corpus | \$builddir/lsc/lsc tests/corpus/run.sh
 
 build all: phony $TARGETS
 build test: phony $TESTS | all

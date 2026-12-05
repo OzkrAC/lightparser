@@ -1,6 +1,0 @@
-tests/lpc/errors/check_alt_records.lps:2:27: error: alternatives of two types, a record and another: tell them apart with a choice
-  rule r = "a" { x: u8; } | "b" { x: u8; };
-                            ^
-tests/lpc/errors/check_alt_records.lps:2:10: note: the other is here
-  rule r = "a" { x: u8; } | "b" { x: u8; };
-           ^

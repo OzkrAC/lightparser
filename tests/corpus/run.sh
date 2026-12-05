@@ -1,41 +1,41 @@
 #!/bin/sh
 # run.sh — the format corpora, as `ninja test` runs them.
 #
-#   sh tests/corpus/run.sh build/lpc/lpc            check them all
-#   sh tests/corpus/run.sh build/lpc/lpc --update   rewrite the .out files
+#   sh tests/corpus/run.sh build/lsc/lsc            check them all
+#   sh tests/corpus/run.sh build/lsc/lsc --update   rewrite the .out files
 #
 # Each tests/corpus/FORMAT/START/CASE.in is an input for START, a unit or
-# protocol of formats/FORMAT.lps, or of tests/corpus/FORMAT.lps, a format
-# made for the tests, when there is one. lpc's reference interpreter runs START
-# over it, whole and over every prefix (lpc --run --split), and the events
+# protocol of formats/FORMAT.lss, or of tests/corpus/FORMAT.lss, a format
+# made for the tests, when there is one. lsc's reference interpreter runs START
+# over it, whole and over every prefix (lsc --run --split), and the events
 # must be what CASE.out holds: the values, the data and signals, and the
 # error at the end if there is one, with its reason, offset and check.
 # CASE.args, if there is one, holds START's parameters, NAME=VALUE a line.
-# Every run, whole or of a prefix, must keep within the bounds lpc states for
+# Every run, whole or of a prefix, must keep within the bounds lsc states for
 # START: --run checks that.
 #
 # A case named reach_*.in is a witness to START's bounds: it runs once, whole
-# (lpc --counts), and CASE.out holds how it ended and what it used against
+# (lsc --counts), and CASE.out holds how it ended and what it used against
 # each bound, "memory N of BOUND" and the rest. make.py says how near each
 # bound its witnesses come, and why.
 #
 # A case's name says what it tests, and an .out is checked by hand against
-# the specification the format follows, not just against lpc.
+# the specification the format follows, not just against lsc.
 # tests/corpus/make.py writes the inputs and states the outcome each must
-# have, and writes an .out only when lpc agrees. --update rewrites the .out
+# have, and writes an .out only when lsc agrees. --update rewrites the .out
 # files: read the diff that way.
 #
-# The paths are relative to the tree's root, as lpc's messages show them.
+# The paths are relative to the tree's root, as lsc's messages show them.
 
 set -u
 
 if [ $# -lt 1 ]; then
-    echo "usage: sh tests/corpus/run.sh LPC [--update]" >&2
+    echo "usage: sh tests/corpus/run.sh LSC [--update]" >&2
     exit 2
 fi
 case "$1" in
-    /*) lpc=$1 ;;
-    *)  lpc=$(pwd)/$1 ;;
+    /*) lsc=$1 ;;
+    *)  lsc=$(pwd)/$1 ;;
 esac
 update=0
 if [ "${2:-}" = --update ]; then
@@ -69,7 +69,7 @@ run_case() {
             set -- "$@" "$line"
         done < "$args"
     fi
-    "$lpc" "$@" "$input" > "$tmp/out" 2> "$tmp/err"
+    "$lsc" "$@" "$input" > "$tmp/out" 2> "$tmp/err"
 }
 
 for input in tests/corpus/*/*/*.in; do
@@ -78,10 +78,10 @@ for input in tests/corpus/*/*/*.in; do
     start=${dir##*/}
     format=${dir%/*}
     format=${format##*/}
-    if [ -f "tests/corpus/$format.lps" ]; then
-        format=tests/corpus/$format.lps
+    if [ -f "tests/corpus/$format.lss" ]; then
+        format=tests/corpus/$format.lss
     else
-        format=formats/$format.lps
+        format=formats/$format.lss
     fi
     expected=${input%.in}.out
     checks=$((checks + 1))

@@ -1,6 +1,0 @@
-tests/lpc/errors/grammar_repeat_again.lps:3:18: error: a repetition's element and what follows it can both start with 'a': the element through [a-z], and what follows through word > [a-z]
-  rule word = [a-z]+;
-                   ^
-tests/lpc/errors/grammar_repeat_again.lps:3:13: note: what follows can start with it here
-  rule word = [a-z]+;
-              ^

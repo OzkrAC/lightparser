@@ -4,13 +4,13 @@
 
 Each case is an input and the outcome it must have, worked out by hand from
 the format's specification: "done", or the error line, its reason, offset,
-unit, rule and check. lpc's reference interpreter runs it whole and split
-(lpc --run --split), and the case's .out is written only when the last line
+unit, rule and check. lsc's reference interpreter runs it whole and split
+(lsc --run --split), and the case's .out is written only when the last line
 of the events is the one stated; the others are listed. The rest of an .out,
 the values, is read by eye, once, when a case is added.
 
 A witness, reach_*, is an input that takes a unit or protocol to its bounds,
-as lpc --report states them: it runs whole (lpc --counts), must end as
+as lsc --report states them: it runs whole (lsc --counts), must end as
 stated, and each count must come within what the case allows of its bound,
 nothing when it reaches it. What it allows is at most an element of each
 list, and the case says why it isn't nothing. Every unit and protocol of a
@@ -28,7 +28,7 @@ import sys
 
 ROOT = pathlib.Path(sys.argv[1])
 ONLY = set(sys.argv[2:])
-LPC = ROOT / "build/lpc/lpc"
+LSC = ROOT / "build/lsc/lsc"
 
 cases = []
 
@@ -856,7 +856,7 @@ def email():
 
 
 
-# --- constructs: tests/corpus/constructs.lps ---------------------------------
+# --- constructs: tests/corpus/constructs.lss ---------------------------------
 
 
 def constructs():
@@ -1033,7 +1033,7 @@ def run():
             (d / f"{name}.args").write_text("".join(a + "\n" for a in args))
         source = source_of(fmt)
         mode = ["--run", "--split"] if short is None else ["--counts"]
-        cmd = [str(LPC), *mode, source, start, *args, str(d / f"{name}.in")]
+        cmd = [str(LSC), *mode, source, start, *args, str(d / f"{name}.in")]
         p = subprocess.run(cmd, cwd=ROOT, capture_output=True)
         out = p.stdout.decode("latin-1").rstrip("\n").split("\n") if p.stdout else [""]
         problems = []
@@ -1069,14 +1069,14 @@ def run():
 
 
 def source_of(fmt):
-    return f"tests/corpus/{fmt}.lps" if (ROOT / f"tests/corpus/{fmt}.lps").exists() else f"formats/{fmt}.lps"
+    return f"tests/corpus/{fmt}.lss" if (ROOT / f"tests/corpus/{fmt}.lss").exists() else f"formats/{fmt}.lss"
 
 
 def unwitnessed(witnessed):
     """The bounds of the formats made here that no witness reaches."""
     missing = 0
     for fmt in sorted({c[0] for c in cases}):
-        p = subprocess.run([str(LPC), "--report", source_of(fmt)], cwd=ROOT, capture_output=True, check=True)
+        p = subprocess.run([str(LSC), "--report", source_of(fmt)], cwd=ROOT, capture_output=True, check=True)
         for line in p.stdout.decode().splitlines():
             start = line.split()[1].rstrip(":")
             lacking = [what for what in BOUNDS if what not in witnessed.get((fmt, start), set())]
