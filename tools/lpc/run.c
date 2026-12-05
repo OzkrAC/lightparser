@@ -1039,7 +1039,7 @@ static bool builtin(rt *r, const lpc_expr *e, value *v) {
         for (uint64_t i = 0; i < count; i++) {
             if (!key_of(r, args[1]->expr, element, items + i * size, &keys[i])) return false;
         }
-        sort_keys(keys, keys + count, count, icase);
+        if (count > 1) sort_keys(keys, keys + count, count, icase);   /* with none, keys is NULL */
         bool distinct = true;
         for (uint64_t i = 1; i < count && distinct; i++) distinct = key_order(&keys[i - 1], &keys[i], icase) != 0;
         *v = bool_value(e->type, distinct);

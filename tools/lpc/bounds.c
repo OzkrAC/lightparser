@@ -56,7 +56,6 @@
 #define MAX_SET 16
 
 __extension__ typedef unsigned __int128 u128;
-__extension__ typedef __int128 i128;
 
 /* --- Functions of the bytes consumed --------------------------------------------- */
 
@@ -229,11 +228,16 @@ static bool push(bb *b, points *p, uint64_t x, uint64_t y) {
     return true;
 }
 
-/* Whether m is above the line from a to c, with a.x < m.x < c.x. */
+/* Whether m is above the line from a to c, with a.x < m.x < c.x: whether
+ * (m.y - a.y)(c.x - a.x) > (c.y - a.y)(m.x - a.x). Unsigned, with the signs
+ * apart: clang checks a signed 128-bit product for UBSan with compiler-rt's
+ * __muloti4, which isn't there to link on aarch64. */
 static bool above(vertex a, vertex m, vertex c) {
-    i128 lhs = ((i128)m.y - (i128)a.y) * (i128)(c.x - a.x);
-    i128 rhs = ((i128)c.y - (i128)a.y) * (i128)(m.x - a.x);
-    return lhs > rhs;
+    bool m_up = m.y >= a.y, c_up = c.y >= a.y;
+    if (m_up != c_up) return m_up;
+    u128 dm = m_up ? m.y - a.y : a.y - m.y, dc = c_up ? c.y - a.y : a.y - c.y;
+    u128 lhs = dm * (c.x - a.x), rhs = dc * (m.x - a.x);
+    return m_up ? lhs > rhs : lhs < rhs;
 }
 
 /* The function of the points, by x and none past the limit: their upper
